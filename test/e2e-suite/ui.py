@@ -464,12 +464,27 @@ def nav(page):
         ((a.querySelector('.nav-item-name') || a).textContent || '').trim()])""")
 
 
-def nav_shown(page, timeout=60):
-    """The navigation once it lists Cockpit's Overview (/system), or [] after timeout seconds."""
+def nav_shown(page, timeout=60, want=None):
+    """The navigation once it lists Cockpit's Overview (/system), or [] after timeout seconds.
+    After a reload the shell can show the menu as it was, until the bridge has read the packages
+    again (the shell asks for that as it starts): with want, a test of the navigation, up to 30
+    seconds more until that holds. When it never does, the navigation as it is then."""
     def ready():
         n = nav(page)
         return n if any(p == "/system" for p, _ in n) else None
-    return poll(ready, timeout) or []
+
+    def wanted():
+        n = ready()
+        return n if n and want(n) else None
+    shown = poll(ready, timeout) or []
+    if shown and want:
+        shown = poll(wanted, 30) or poll(ready, 5) or shown
+    return shown
+
+
+def services_as(name):
+    """For nav_shown: Logs is hidden and Services has this name."""
+    return lambda n: "/system/logs" not in dict(n) and dict(n).get("/system/services") == name
 
 
 def open_editor(page):
@@ -662,7 +677,7 @@ def menu_steps(browser):
           "%s: %s holds Logs hidden and the name%s of Services, nothing else"
           % (MENU, SYSTEM_FILE, " and the order" if other else ""), read(SYSTEM_FILE))
     check(reload_cockpit(page, f), "%s: Reload Cockpit reloads the whole shell from the page's frame" % MENU)
-    after = nav_shown(page)
+    after = nav_shown(page, want=services_as(FOR_ALL))
     labels = dict(after)
     paths = [x[0] for x in after]
     check("/system/logs" not in labels and labels.get("/system/services") == FOR_ALL,
@@ -721,7 +736,7 @@ def menu_steps(browser):
           "%s: %s holds only the user's name of Services, and is the user's (0644)" % (MENU, plain_file),
           {"file": r.stdout[:300], "owner": owner})
     check(reload_cockpit(page, f), "%s: Reload Cockpit without administrative access" % MENU)
-    shown = nav_shown(page)
+    shown = nav_shown(page, want=services_as(FOR_ME))
     labels = dict(shown)
     check("/system/logs" not in labels and labels.get("/system/services") == FOR_ME,
           "%s: %s's navigation shows Services as %s, over the name for all users" % (MENU, E["PLAIN_USER"], FOR_ME), shown)
@@ -737,7 +752,7 @@ def menu_steps(browser):
     left = menu_reset()
     check(not left, "%s: empty plans of the helper remove both files" % MENU, left)
     page.reload()
-    again = nav_shown(page)
+    again = nav_shown(page, want=lambda n: n == before)
     check(again == before, "%s: after a reload the navigation is Cockpit's own again, as before the test" % MENU,
           {"before": before, "now": again})
     ctx.close()
