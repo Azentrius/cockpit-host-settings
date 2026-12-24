@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 – 2026-11-07
+## 0.4.0 – 2026-12-25
 
 A second tab, Cockpit, arranges Cockpit's own menu: the order and the names of its entries and
 which of them it shows, for all users or just for yourself.
