@@ -66,7 +66,8 @@ step=0
 echo "# Host Settings: end-to-end" > "$report"
 
 ok() { echo "- ok: $*" | tee -a "$report"; }
-fail() { echo "- FAILED: $*" | tee -a "$report"; exit 1; }
+# On standard error: in $( ) standard output is a value, and the log would say nothing.
+fail() { echo "- FAILED: $*" | tee -a "$report" >&2; exit 1; }
 next() { step=$((step + 1)); printf '\n## %s. %s\n\n' "$step" "$*" | tee -a "$report"; }
 # The JSON after "RESULT " in the output of check/test.
 result() { sed -n 's/^RESULT //p'; }
@@ -121,10 +122,22 @@ mta_start() {
     systemctl start postfix
     if systemctl cat postfix@-.service > /dev/null 2>&1; then systemctl start postfix@-.service; fi
 }
-# A test signal through the page's helper to the watchdog set up now: its answer.
+# A test signal through the page's helper to the watchdog set up now: its answer. The timer of this
+# test runs the notifier every 5 seconds, and while a run holds the lock the signal ends with 75:
+# then again after 2 seconds, up to two more times (systemd starts a unit 5 times in 10 seconds).
 beat_test() {
-    "$helper" heartbeat test > "$out/beat-test.txt" 2>&1 || { cat "$out/beat-test.txt"; fail "heartbeat test"; }
-    result < "$out/beat-test.txt" | field "d['result']['reason']"
+    for try in 1 2 3; do
+        if "$helper" heartbeat test > "$out/beat-test.txt" 2>&1; then
+            result < "$out/beat-test.txt" | field "d['result']['reason']"
+            return
+        fi
+        [ "$try" -lt 3 ] || break
+        [ "$(systemctl show -p ExecMainStatus --value cockpit-host-settings-test@heartbeat.service)" = 75 ] || break
+        echo "  test signal: another run holds the lock, again in 2 seconds" >&2
+        sleep 2
+    done
+    cat "$out/beat-test.txt" >&2
+    fail "heartbeat test"
 }
 # The watchdog set to ADAPTER and URL, the URL on standard input as the page sends it.
 beat_set() {
