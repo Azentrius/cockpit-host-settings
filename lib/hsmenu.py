@@ -176,10 +176,19 @@ def _identity(manifest, folder):
 
 
 def load(env, exists=os.path.exists):
-    """The packages the bridge would serve, in its order: for each one its folder, the
-    manifest with the package's own override.json ("base"), the override files of both scopes
-    and the result of all of them ("effective"). Also whether more manifests were left out."""
-    candidates, cut = [], False
+    """(served, cut, overrides): the packages the bridge would serve, in its order: for each one
+    its folder, the manifest with the package's own override.json ("base"), the override files of
+    both scopes and the result of all of them ("effective"); whether more manifests were left out;
+    and every override file as it was read, {(scope, folder): (path, read_file())}, each read
+    once, so that what the menu shows and its checksum come from the same content."""
+    candidates, cut, overrides = [], False, {}
+
+    def override(scope, folder):
+        if (scope, folder) not in overrides:
+            path = override_path(scope, folder, env)
+            overrides[scope, folder] = path, read_file(path)
+        return overrides[scope, folder][1]
+
     for datadir in data_dirs(env):
         root = os.path.join(datadir, "cockpit")
         try:
@@ -195,8 +204,7 @@ def load(env, exists=os.path.exists):
                 cut = True
                 break
             base = merge_patch(raw, read_file(os.path.join(path, "override.json"))["doc"] or {})
-            system = read_file(override_path("system", folder, env))
-            user = read_file(override_path("user", folder, env))
+            system, user = override("system", folder), override("user", folder)
             effective = merge_patch(merge_patch(base, system["doc"] or {}), user["doc"] or {})
             try:
                 name, priority, conditions = _identity(effective, folder)
@@ -216,7 +224,7 @@ def load(env, exists=os.path.exists):
         if holds:
             seen.add(c["name"])
             served.append(c)
-    return served, cut
+    return served, cut, overrides
 
 
 def _section(doc, name):
@@ -291,7 +299,7 @@ def _override_files(env):
 
 def view(env, exists=os.path.exists):
     """The JSON of "host-settings.py menu show"."""
-    served, cut = load(env, exists)
+    served, cut, overrides = load(env, exists)
     entries, orphans = [], []
     for p in served:
         for section in SECTIONS:
@@ -318,10 +326,18 @@ def view(env, exists=os.path.exists):
                         # entry without a page; a null for it does nothing.
                         orphans.append({"scope": scope, "dir": p["folder"], "section": section, "key": key,
                                         "phantom": isinstance(v, dict), "value": _mark(sec, key)})
+    # The files as load() read them, never read again: a change since then must not get a checksum
+    # that lets "menu apply" write over it. A file that came since is not in what is shown, so it
+    # is left out, and one that went is still named; "menu apply" refuses both (75). Only a file
+    # for a folder without a package is read here.
+    for scope, folder, path in _override_files(env):
+        if (scope, folder) not in overrides:
+            overrides[scope, folder] = path, read_file(path)
     folders = {p["folder"] for p in served}
     files = []
-    for scope, folder, path in _override_files(env):
-        f = read_file(path)
+    for (scope, folder), (path, f) in sorted(overrides.items(), key=lambda o: (o[0][0], o[0][1] + SUFFIX)):
+        if not f["exists"]:
+            continue
         files.append({"scope": scope, "dir": folder, "path": path, "sha256": f["sha256"],
                       "valid": f["doc"] is not None, "error": f["error"],
                       "foreign": _foreign(f["doc"]) if f["doc"] is not None else 0,

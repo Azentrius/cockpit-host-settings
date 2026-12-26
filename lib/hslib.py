@@ -707,6 +707,12 @@ SKIP_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}/[a-z0-9-]{1,40}")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 SKIP_REASON_MAX = LIMITS["detail"]
 _ROLE_SPLIT_RE = re.compile(r"[,\s]+")
+# The marks of the coverage in the notifier's memory (`sent` in last.json, hsnotify.py): "PKG@" and
+# "PKG@CHECK" for what the profile expects, and "@profile" for the profile itself once it is lost.
+# No package name is empty, so that key never meets one of the others.
+COVERAGE = "@"
+PROFILE_KEY = "@profile"
+PROFILE_LOSS = ("missing", "unreadable", "damaged")
 PROFILE_HEADER = ("# Host Settings: the target profile of this host (roles, expected add-ons and checks, checks left",
                   "# out on purpose). Written by the page (host-settings.py profile ...); comments and other lines stay.",
                   "# SPDX-License-Identifier: Apache-2.0")
@@ -828,6 +834,26 @@ def profile_set(prof):
     return isinstance(prof, dict) and prof.get("roles") is not None
 
 
+def profile_loss(prof, bad, missing=False):
+    """Why profile.conf gives no profile although nothing in it says so on purpose, or None:
+    "missing" (no file), "unreadable" (prof None) or "damaged" (no valid `roles` line, but lines
+    that are not understood). A file that can be read, without a line that is not understood and
+    without `roles`, has no profile on purpose: so `profile remove` leaves it (format_profile()).
+    Whether the host had a profile at all, only the memory knows (coverage_told())."""
+    if missing:
+        return "missing"
+    if prof is None:
+        return "unreadable"
+    return "damaged" if bad and not profile_set(prof) else None
+
+
+def coverage_told(sent):
+    """Whether the notifier's memory (`sent` in last.json) holds the coverage of an expected add-on
+    or check: it knew a profile. It forgets these entries when the profile is taken away."""
+    return isinstance(sent, dict) and any(COVERAGE in k and k != PROFILE_KEY and isinstance(e, dict)
+                                          for k, e in sent.items())
+
+
 def skip_active(skip, now):
     """Whether a skip counts at the time now: without an end, or before its day (it ends on its
     day at 00:00 UTC, as an acceptance does)."""
@@ -852,14 +878,15 @@ def format_profile(text, prof):
     empty lines and every line that is not a valid line of the profile stay as they are, where
     they are; a valid line stays as it is while it still holds, is changed in place when it
     holds something else now, and goes when it no longer holds (or comes twice); new lines go to
-    the end."""
+    the end. Without a profile, a line that is not understood stays as a comment: the file then
+    says by itself that the profile was taken away on purpose (profile_loss())."""
     want = {ident: (entry, line) for ident, entry, line in _profile_lines(prof)}
     lines = (text or "").splitlines()
     out, placed = ([] if lines else list(PROFILE_HEADER)), set()
     for raw in lines:
         ident, entry = _profile_line(raw)
         if ident is None or ident == "bad":
-            out.append(raw)
+            out.append(raw if want or ident is None else "# " + raw.lstrip())
         elif ident in want and ident not in placed:
             placed.add(ident)
             out.append(raw if entry == want[ident][0] else want[ident][1])

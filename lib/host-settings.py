@@ -26,7 +26,8 @@ Status Board.
   host-settings.py profile skip add ADDON/CHECK [YYYY-MM-DD] leave a check out on purpose, until
                                              that day if given; the reason on standard input (root)
   host-settings.py profile skip remove ADDON/CHECK (root)
-  host-settings.py profile remove            no profile any more (root)
+  host-settings.py profile remove            no profile any more, also in place of one that is lost
+                                             (root)
   host-settings.py menu show                 Cockpit's menu: every entry and what the override files
                                              change in it (no root; run as the user whose menu it is)
   host-settings.py menu apply system|user    order, labels and hidden entries of Cockpit's menu, as a
@@ -55,6 +56,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -260,6 +262,20 @@ def hostname():
     return socket.gethostname()
 
 
+def profile_lost(path, last):
+    """Why the target profile is lost (hslib.PROFILE_LOSS), or None: the notifier remembers what a
+    profile expected (last: last.json), but the file gives none now and does not say it was taken
+    away, or only root can read it and the notifier runs without root."""
+    prof, bad, mtime = read_profile(path)
+    why = hslib.profile_loss(prof, bad, missing=prof is not None and mtime is None)
+    if why is None:
+        try:
+            why = None if os.stat(path).st_mode & stat.S_IROTH else "unreadable"
+        except OSError:
+            why = "unreadable"
+    return why if hslib.coverage_told((last or {}).get("sent")) else None
+
+
 def profile_view(path=PROFILE, now=None):
     """The profile as `show` and `profile show` print it: whether one is set, the roles, the extra
     expectations, what is expected (resolved), the skips (each active or ended at the time now),
@@ -331,6 +347,8 @@ def do_show(rest, conf=CONF, token=TOKEN, state_dir=STATE_DIR, run=hsproc.run, p
         "test_mail": read_json(os.path.join(state_dir, "test-mail.json")),
         "docs": hslib.NTFY_DOCS,
         "profile": profile_view(profile or PROFILE),
+        # Judged now, as the notifier judges it in its next run: a change of the page shows at once.
+        "profile_lost": profile_lost(profile or PROFILE, last),
         "heartbeat": heartbeat_view(heartbeat or HEARTBEAT, state_dir),
     }
     if out["last"] and isinstance(out["last"].get("access"), dict):
@@ -543,11 +561,12 @@ BAD_SKIP = Fail(64, "Auslassen lässt sich nur eine Prüfung eines Add-ons, als 
 UNCHANGED = ("Nichts geändert.", "Nothing changed.")
 
 
-def change_profile(update, path=PROFILE, lock=LOCK, now=None):
+def change_profile(update, path=PROFILE, lock=LOCK, now=None, say_none=False):
     """Changes the profile under the lock: update(profile) gets a copy and returns the new profile
     (None: no profile), or raises Fail. Writes profile.conf atomically (0644, line by line, see
     hslib.format_profile) after keeping the file as it was in profile.conf.bak, and only when
-    something changes. Returns whether it did."""
+    something changes; without a profile and without a file it writes one only with say_none, so
+    that the file says there is none on purpose. Returns whether it did."""
     with Locked(lock):
         os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
         try:
@@ -562,7 +581,7 @@ def change_profile(update, path=PROFILE, lock=LOCK, now=None):
         new = update(copy.deepcopy(prof))
         if new is None:
             text = hslib.format_profile(old, None)
-            if not old or text == old:
+            if text == old or not old and not say_none:
                 return False
         else:
             if new == prof:
@@ -707,7 +726,10 @@ def do_profile(rest, path=PROFILE, lock=LOCK, stdin=None, now=None):
 
     if rest == ["remove"]:
         need_root()
-        if not change_profile(lambda p: None, path, lock, now):
+        # A file that went missing while the notifier remembers its profile counts as lost: then
+        # a file without a profile takes its place.
+        told = hslib.coverage_told((read_json(os.path.join(STATE_DIR, "last.json")) or {}).get("sent"))
+        if not change_profile(lambda p: None, path, lock, now, say_none=told):
             say(*UNCHANGED)
         else:
             say("Profil entfernt: Dieser Host hat kein Sollprofil mehr.", "Profile removed: this host has no target "

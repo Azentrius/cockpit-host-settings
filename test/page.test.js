@@ -534,6 +534,40 @@ t("the profile's texts stay text, and its bad lines are named", async () => {
     assert.ok(text(broken.d.getElementById("hs-status")).includes("The profile could not be read"));
 });
 
+t("a lost profile: why, what it means, and both ways out", async () => {
+    // `show` names the loss (host-settings.py, profile_lost): the notifier remembers a profile.
+    const cases = {
+        missing: ["The target profile is missing", "Missing", "profile.conf is gone", P.noProfile()],
+        damaged: ["The target profile no longer counts", "Not valid", "has no valid line roles any more", P.noProfile({ bad_lines: [4] })],
+        unreadable: ["The notifier cannot read the target profile", "Not readable", "chmod 0644", P.noProfile({ unreadable: true })],
+    };
+    for (const [why, [title, word, detail, profile]] of Object.entries(cases)) {
+        const page = await open({ view: ready({ profile, profile_lost: why }) });
+        const st = text(page.d.getElementById("hs-status"));
+        [title, detail, "no longer watched"].forEach((s) => assert.ok(st.includes(s), s + " in: " + st));
+        assert.ok(!st.includes("The profile could not be read"), "said once: " + st);
+        const badge = page.d.querySelector("#hs-profile .az-card__header .az-label");
+        assert.deepStrictEqual([badge.dataset.state, badge.textContent], ["warning", word]);
+        assert.ok(page.d.getElementById("hs-profile-roles"), "set it up again");
+        click(page, "hs-profile-remove");
+        click(page, "hs-dialog-confirm");
+        await settle();
+        assert.deepStrictEqual(changes(page), [["profile", "remove"]]);
+    }
+    // root reads the file, the notifier cannot: the profile shows, with the warning
+    const set = await open({ view: Object.assign(withProfile(), { profile_lost: "unreadable" }) });
+    assert.ok(text(set.d.getElementById("hs-profile")).includes("Not readable") && text(set.d.getElementById("hs-profile")).includes("Roles web"));
+    const de = await open({ view: ready({ profile: P.noProfile(), profile_lost: "missing" }), language: "de" });
+    assert.ok(text(de.d.getElementById("hs-status")).includes("Das Sollprofil fehlt"));
+    // without a loss, or with a word the page does not know, nothing is claimed
+    for (const lost of [null, undefined, "<b>"]) {
+        const page = await open({ view: ready({ profile: P.noProfile(), profile_lost: lost }) });
+        assert.ok(!text(page.d.getElementById("hs-status")).includes("target profile"));
+        assert.strictEqual(page.d.querySelector("#hs-profile .az-card__header .az-label").dataset.state, "none");
+        assert.strictEqual(page.d.getElementById("hs-profile-remove"), null);
+    }
+});
+
 // The watchdog part of `show` (host-settings.py, heartbeat_view): never the address.
 const PUSH_ID = "pushpushpushpush";
 function beatView(extra) {

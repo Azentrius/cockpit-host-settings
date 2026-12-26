@@ -60,6 +60,8 @@
     // something expected is a warning, what does not apply is no gap.
     const COVERAGES = ["checked", "partial", "stale", "failed", "unconfigured", "noaccess", "unreadable", "missing",
                        "unsupported", "unchecked", "notapplicable"];
+    // Why a target profile is lost (lib/hslib.py, PROFILE_LOSS).
+    const PROFILE_LOSS = ["missing", "unreadable", "damaged"];
     const COVERAGE_STATE = { checked: "ok", notapplicable: "none" };
     // The watchdog (lib/hsheartbeat.py): its adapters, a first look at its address (the helper
     // checks it fully: private networks only for http, the path each adapter needs), the words of
@@ -265,7 +267,9 @@
         }
         if (view && view.timer === "missing") out.push(alertBox("warning", t("status.noUnitTitle"), rich(t("status.noUnit"))));
         const prof = view && view.profile;
-        if (prof && prof.unreadable) out.push(alertBox("warning", t("status.profileUnreadableTitle"), rich(t("status.profileUnreadable"))));
+        const lost = profileLost();
+        if (lost) out.push(alertBox("warning", t("status.profileLostTitle." + lost), rich(t("status.profileLost." + lost))));
+        else if (prof && prof.unreadable) out.push(alertBox("warning", t("status.profileUnreadableTitle"), rich(t("status.profileUnreadable"))));
         if (prof && Array.isArray(prof.bad_lines) && prof.bad_lines.length) {
             out.push(alertBox("warning", t("status.profileBadLinesTitle"),
                 tr("status.profileBadLines", { lines: prof.bad_lines.join(", ") })));
@@ -644,6 +648,12 @@
     // and what the notifier found last for each expected add-on or check (last.coverage).
     function profile() { return (view && view.profile) || {}; }
     function catalog() { return profile().catalog || {}; }
+    // Why the profile is lost (host-settings.py, profile_lost), or null: the notifier remembers what
+    // it expected, but the file gives none and does not say it was taken away.
+    function profileLost() {
+        const why = view && view.profile_lost;
+        return PROFILE_LOSS.indexOf(why) >= 0 ? why : null;
+    }
     function rolesText(roles) {
         const list = (Array.isArray(roles) ? roles : []).filter((r) => typeof r === "string" && ROLE_RE.test(r));
         return list.length ? list.join(", ") : t("profile.noRole");
@@ -683,10 +693,12 @@
     }
     function renderProfile() {
         const p = profile();
+        const lost = profileLost();
         if (!p.set) {
-            return card("hs-profile", t("profile.title"), label("none", t("profile.none")), [
+            return card("hs-profile", t("profile.title"), lost ? label("warning", t("profile.lost." + lost)) : label("none", t("profile.none")), [
                 h("p", { class: "hs-intro" }, rich(t("profile.intro"))),
-                h("div", { class: "hs-actions" }, btn("az-btn--secondary", "plus", t("btn.setupProfile"), { id: "hs-profile-roles" })),
+                h("div", { class: "hs-actions" }, btn("az-btn--secondary", "plus", t("btn.setupProfile"), { id: "hs-profile-roles" }),
+                    lost ? btn("az-btn--link", null, t("btn.removeProfile"), { id: "hs-profile-remove" }) : null),
             ]);
         }
         const found = new Map(((view.last && Array.isArray(view.last.coverage)) ? view.last.coverage : [])
@@ -695,7 +707,9 @@
         const extra = p.extra || [];
         const gaps = expect.filter((id) => found.has(id) && ["checked", "notapplicable"].indexOf(found.get(id).coverage) < 0).length;
         const skips = (p.skip || []).filter((s) => s && SKIP_RE.test(String(s.check)));
-        return card("hs-profile", t("profile.title"), gaps ? label("warning", t("profile.gaps", { n: gaps })) : label("ok", t("profile.on")), [
+        const state = lost ? label("warning", t("profile.lost." + lost))
+            : gaps ? label("warning", t("profile.gaps", { n: gaps })) : label("ok", t("profile.on"));
+        return card("hs-profile", t("profile.title"), state, [
             h("p", { class: "hs-intro", text: t("profile.introSet") }),
             kv([
                 [t("profile.roles"), [h("span", { text: rolesText(p.roles) }),

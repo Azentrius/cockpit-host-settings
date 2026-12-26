@@ -1,5 +1,35 @@
 # Changelog
 
+## Unreleased
+
+A target profile that gets lost is told instead of silently ending the watch over expected checks,
+and the menu editor no longer writes over a change made while it reads.
+
+- **Fix, a lost target profile:** when `profile.conf` was missing, could not be read or had a
+  damaged `roles` line, the notifier took the host for one without a profile: it forgot every
+  expected add-on and check it had told about and said nothing, and a check that went missing
+  after that was never told. Now one message says so ("Target profile missing" or "Target profile
+  cannot be read", and that expected add-ons and checks are no longer watched), what was told
+  stays remembered, and a run without a change is silent. With a valid profile again, one message
+  says that too ("Target profile readable again"), and the coverage goes on from there: no gap
+  told before is told again.
+- **Taken away is not lost:** a server that never had a profile, and one whose profile was removed
+  on the page or with `profile remove`, give no message, as before. Removing now also works for a
+  profile that is lost, and lines of the file that do not count stay in it as comments, so that
+  the file itself says there is no profile. Deleting the file by hand counts as lost.
+- **Status and page:** while the profile is lost, the status has the item "Target profile" as a
+  warning, so Status Board shows a task, and the page says why and what to do, with "Set up a
+  profile" and "Remove the profile".
+- **`last.json`** keeps format 1. A file of 0.4.0 or older is read on, its entries tell that the
+  server had a profile. What those versions already forgot, in the first run after the profile
+  got lost, stays forgotten. Going back to 0.4.0 works; it leaves out what it does not know.
+- **Fix, the menu editor:** `menu show` read each override file twice, once for what the tab shows
+  and once for the checksum that protects it. A change between the two got the new checksum, so
+  saving could write over it. Now both come from the same read, and such a file is refused as
+  changed meanwhile.
+- **Tests:** the shared suite has a step for a lost profile (`profile-loss`), checked for a Host
+  Settings that has the rule.
+
 ## 0.4.0 – 2026-12-25
 
 A second tab, Cockpit, arranges Cockpit's own menu: the order and the names of its entries and

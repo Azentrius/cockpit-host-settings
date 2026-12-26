@@ -77,6 +77,12 @@ window.HostSettingsI18n = {
         "status.profileBadLines": "Lines {lines} of `/etc/cockpit-host-settings/profile.conf` could not be read and do not count. Changes made here leave them as they are.",
         "status.profileUnreadableTitle": "The profile could not be read",
         "status.profileUnreadable": "`/etc/cockpit-host-settings/profile.conf` is not readable, so the notifier and Status Board see no profile.",
+        "status.profileLostTitle.missing": "The target profile is missing",
+        "status.profileLostTitle.unreadable": "The notifier cannot read the target profile",
+        "status.profileLostTitle.damaged": "The target profile no longer counts",
+        "status.profileLost.missing": "`/etc/cockpit-host-settings/profile.conf` is gone, so expected add-ons and checks are no longer watched. What was told about them stays remembered. Put the file back, set the profile up again below, or remove it there if this server is to have none.",
+        "status.profileLost.unreadable": "The notifier runs without root and cannot read `/etc/cockpit-host-settings/profile.conf`, so expected add-ons and checks are no longer watched. What was told about them stays remembered. The file must be UTF-8 text that everyone may read (`chmod 0644`).",
+        "status.profileLost.damaged": "`/etc/cockpit-host-settings/profile.conf` has no valid line `roles` any more, so expected add-ons and checks are no longer watched. What was told about them stays remembered. Correct the file, set the profile up again below, or remove it there if this server is to have none.",
 
         "sum.title": "Summary",
         "sum.none": "Host Settings has not run on this server yet.",
@@ -220,6 +226,9 @@ window.HostSettingsI18n = {
 
         "profile.title": "Target profile",
         "profile.none": "No profile",
+        "profile.lost.missing": "Missing",
+        "profile.lost.unreadable": "Not readable",
+        "profile.lost.damaged": "Not valid",
         "profile.on": "Set",
         "profile.gaps": { one: "{n} gap", other: "{n} gaps" },
         "profile.intro": "A target profile says what this server is expected to check: its roles, and with them the add-ons it should have. Status Board shows what is missing, and the notifier sends a message when an expected check is no longer possible. Without a profile, every installed add-on counts as expected.",
@@ -336,7 +345,7 @@ window.HostSettingsI18n = {
         "dlg.skipRemove.title": "Count this check again",
         "dlg.skipRemove.desc": "`{check}` counts again: a gap in it is a gap of this server.",
         "dlg.profileRemove.title": "Remove the target profile",
-        "dlg.profileRemove.desc": "Removes the roles, the extra expectations and the checks left out from `/etc/cockpit-host-settings/profile.conf`; the file as it was stays as `profile.conf.bak`. Status Board then shows this server without a target profile, and no message says a check is no longer possible.",
+        "dlg.profileRemove.desc": "Removes the roles, the extra expectations and the checks left out from `/etc/cockpit-host-settings/profile.conf`; the file as it was stays as `profile.conf.bak`, and lines that do not count stay in it as comments. Status Board then shows this server without a target profile, and no message says a check is no longer possible.",
 
         "err.url": "Enter the address as https://host, optionally with a port and a path.",
         "err.topic": "Letters, digits, - and _, at most 64.",
@@ -577,6 +586,12 @@ window.HostSettingsI18n = {
         "status.profileBadLines": "Die Zeilen {lines} von `/etc/cockpit-host-settings/profile.conf` ließen sich nicht lesen und zählen nicht. Änderungen hier lassen sie, wie sie sind.",
         "status.profileUnreadableTitle": "Das Profil ließ sich nicht lesen",
         "status.profileUnreadable": "`/etc/cockpit-host-settings/profile.conf` ist nicht lesbar, also sehen der Notifier und Status Board kein Profil.",
+        "status.profileLostTitle.missing": "Das Sollprofil fehlt",
+        "status.profileLostTitle.unreadable": "Der Notifier kann das Sollprofil nicht lesen",
+        "status.profileLostTitle.damaged": "Das Sollprofil zählt nicht mehr",
+        "status.profileLost.missing": "`/etc/cockpit-host-settings/profile.conf` ist weg, also werden erwartete Add-ons und Prüfungen nicht mehr überwacht. Was dazu gemeldet wurde, bleibt gemerkt. Legen Sie die Datei wieder an ihren Platz, richten Sie das Profil unten neu ein, oder entfernen Sie es dort, wenn dieser Server keines haben soll.",
+        "status.profileLost.unreadable": "Der Notifier läuft ohne root und kann `/etc/cockpit-host-settings/profile.conf` nicht lesen, also werden erwartete Add-ons und Prüfungen nicht mehr überwacht. Was dazu gemeldet wurde, bleibt gemerkt. Die Datei muss Text in UTF-8 sein, den alle lesen dürfen (`chmod 0644`).",
+        "status.profileLost.damaged": "`/etc/cockpit-host-settings/profile.conf` hat keine gültige Zeile `roles` mehr, also werden erwartete Add-ons und Prüfungen nicht mehr überwacht. Was dazu gemeldet wurde, bleibt gemerkt. Berichtigen Sie die Datei, richten Sie das Profil unten neu ein, oder entfernen Sie es dort, wenn dieser Server keines haben soll.",
 
         "sum.title": "Zusammenfassung",
         "sum.none": "Host Settings ist auf diesem Server noch nicht gelaufen.",
@@ -720,6 +735,9 @@ window.HostSettingsI18n = {
 
         "profile.title": "Sollprofil",
         "profile.none": "Kein Profil",
+        "profile.lost.missing": "Fehlt",
+        "profile.lost.unreadable": "Nicht lesbar",
+        "profile.lost.damaged": "Nicht gültig",
         "profile.on": "Eingerichtet",
         "profile.gaps": { one: "{n} Lücke", other: "{n} Lücken" },
         "profile.intro": "Ein Sollprofil sagt, was dieser Server prüfen soll: seine Rollen und damit die Add-ons, die er haben soll. Status Board zeigt, was fehlt, und der Notifier schickt eine Nachricht, wenn eine erwartete Prüfung nicht mehr möglich ist. Ohne Profil gilt jedes installierte Add-on als erwartet.",
@@ -836,7 +854,7 @@ window.HostSettingsI18n = {
         "dlg.skipRemove.title": "Prüfung wieder zählen",
         "dlg.skipRemove.desc": "`{check}` zählt wieder: Eine Lücke darin ist eine Lücke dieses Servers.",
         "dlg.profileRemove.title": "Sollprofil entfernen",
-        "dlg.profileRemove.desc": "Entfernt die Rollen, die zusätzlichen Erwartungen und die ausgelassenen Prüfungen aus `/etc/cockpit-host-settings/profile.conf`; die Datei, wie sie war, bleibt als `profile.conf.bak`. Status Board zeigt diesen Server dann ohne Sollprofil, und keine Nachricht meldet mehr, dass eine Prüfung nicht mehr möglich ist.",
+        "dlg.profileRemove.desc": "Entfernt die Rollen, die zusätzlichen Erwartungen und die ausgelassenen Prüfungen aus `/etc/cockpit-host-settings/profile.conf`; die Datei, wie sie war, bleibt als `profile.conf.bak`, und Zeilen, die nicht zählen, bleiben in ihr als Kommentare. Status Board zeigt diesen Server dann ohne Sollprofil, und keine Nachricht meldet mehr, dass eine Prüfung nicht mehr möglich ist.",
 
         "err.url": "Geben Sie die Adresse als https://host an, auf Wunsch mit Port und Pfad.",
         "err.topic": "Buchstaben, Ziffern, - und _, höchstens 64.",

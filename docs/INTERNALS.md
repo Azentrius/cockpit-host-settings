@@ -96,7 +96,8 @@ lock), 77 needs root. `HOST_SETTINGS_LANG=de|en` selects the language of its mes
               "expect": ["host-settings", "update-gaps", "security", "cronjobs", "image-updates", "security/exposure"],
               "skip": [{"check": "update-gaps/cve", "until": "2026-12-31", "reason": "network data off on purpose", "active": true}],
               "set_at": "2026-10-25T10:00:00Z", "bad_lines": [],
-              "catalog": {"base": […], "roles": [["web", ["image-updates"]], …], "labels": {"security": "Security Monitor", …}}}
+              "catalog": {"base": […], "roles": [["web", ["image-updates"]], …], "labels": {"security": "Security Monitor", …}}},
+  "profile_lost": null
 }
 ```
 
@@ -110,7 +111,11 @@ hold), its adapter, whether its address is encrypted and whether it is this host
 `heartbeat.json` and `test-heartbeat.json` (below); never the address. `profile` is what
 `profile show` prints (below): `expect` resolved from the roles, each skip `active` or ended now,
 `set_at` from the file (else its time), the lines that do not count, and the catalog of roles,
-which the page shows instead of a copy of its own.
+which the page shows instead of a copy of its own. `profile_lost` is `null`, or why the target
+profile is lost (`missing`, `unreadable`, `damaged`; below, "Lost or taken away"), judged from the
+file as it is now and from what `last.json` remembers, so a change of the page shows before the
+notifier runs; a file that not everyone may read counts as `unreadable`, since the notifier runs
+without root.
 
 ## The target profile (`profile.conf`)
 
@@ -170,7 +175,7 @@ cannot be made, 75 while the settings are being changed):
 | `profile expect add ITEM`, `profile expect remove ITEM` | an extra expectation; one the roles or every host bring cannot be removed (leave it out with a skip) |
 | `profile skip add ADDON/CHECK [YYYY-MM-DD]` | leaves a check out on purpose, until that day if given; the reason on standard input; a second one for the same check replaces the first; an add-on alone is refused (exit 64) |
 | `profile skip remove ADDON/CHECK` | |
-| `profile remove` | removes the profile's lines: no profile any more |
+| `profile remove` | removes the profile's lines: no profile any more; what is left says so by itself (below, "Lost or taken away") |
 
 `expect` and `skip` need a profile (exit 1 "set the roles first"). A change that changes nothing
 says "Nothing changed" and writes nothing. A change writes the file line by line
@@ -178,7 +183,24 @@ says "Nothing changed" and writes nothing. A change writes the file line by line
 profile (another key, a broken line) stay as they are, where they are; a valid line stays as it is
 while it still holds, is changed in place, or goes; new lines go to the end. Before the file is
 replaced (a temporary file in the same folder, `fsync`, `rename`, so it is never half written),
-the file as it was goes to `profile.conf.bak`.
+the file as it was goes to `profile.conf.bak`. Only `profile remove` changes a line that is not a
+valid line of the profile: it stays as a comment.
+
+**Lost or taken away.** A host without a profile is one of three things, and only the last is a
+problem (`hslib.profile_loss()`, with the notifier's memory, `hslib.coverage_told()`):
+
+| | The file | The memory (`sent` in `last.json`) |
+|---|---|---|
+| never set up | any | no coverage entry (`PKG@`, `PKG@CHECK`) |
+| taken away on purpose | there, readable, without a `roles` line and without a line that is not understood | any |
+| lost | `missing`; `unreadable` (no permission, not UTF-8, not a file); `damaged` (no valid `roles` line, but lines that are not understood, such as `roles = wbe`) | coverage entries |
+
+The helper never deletes the file. `profile remove` leaves its comments, and every line that is
+not understood as a comment, so the file it leaves is always one taken away on purpose, whatever
+it held before. When there is no file while the memory holds coverage entries, it writes one with
+the header only: so a profile that is lost can be given up as well. Deleting the file by hand is
+no such statement and counts as lost; emptying it, or taking out its `roles` line where every
+other line is valid, is one. What the notifier does with a lost profile: below, "Coverage".
 
 ## The settings (`notify.conf`)
 
@@ -337,7 +359,8 @@ them against the board's own cases): from the checks that apply (every state but
 `notapplicable`), the worst of them (`noaccess`, `unconfigured`, `failed`, `unsupported`, `stale`,
 `partial`, then `checked`); for an answer without checks from its items (`unchecked` when it rates
 nothing, `stale`, else `checked`); `noaccess` for exit 77, `unreadable` when the status cannot be
-read. Without a profile the notifier does nothing with it, as before.
+read. Without a profile the notifier does nothing with it, as before, unless the profile is lost
+(below).
 
 With a profile (`hsnotify.profile_coverage()`), it is read as Status Board reads it: every entry
 of `expect` makes its add-on expected (`security/exposure` as well as `security`), and every check
@@ -387,6 +410,23 @@ holds as OK.
   moment are changes from OK, told once in that run's message (or in the summary on the very first
   run). Removing the profile forgets the keys without a message.
 
+**A lost profile** (above, "Lost or taken away") forgets nothing: every entry stays as it is, and
+the notifier tells the loss itself, once, with the key `@profile` in `sent` (an entry `{level,
+at, last, label}`, `level` `lost`; no package name is empty, so it never meets another key):
+
+| The profile now | Told before | Message |
+|---|---|---|
+| lost, whatever the reason | not lost | `profile-lost`: "Target profile missing" or "Target profile cannot be read", why, and that expected add-ons and checks are no longer watched |
+| lost, for the same or another reason | lost | none |
+| set again | lost | `profile-back`: "Target profile readable again"; the coverage is compared with the entries kept, so a gap told before is not told again, and one that came or ended meanwhile is told in the same message |
+| taken away on purpose | either | none: `@profile` and the coverage keys are forgotten |
+
+The hour against flapping holds as for every key (`ok>lost`, `lost>ok`); while a loss waits for it,
+the entries stay as well. Once the return is told, `@profile` stays for that hour with `level` `ok`
+and goes. A message that did not go out is sent again, as always. The status names the loss as
+long as it holds (item `profile`), and the run's line in the journal does ("target profile
+missing"); for the watchdog it is a finding, no failure of the notifier.
+
 ### Messages
 
 `{title, body, priority, tags}`, from `lib/hsnotify.py` (`message()`), in English or German:
@@ -411,7 +451,11 @@ holds as OK.
   `Check possible again · LABEL · CHECK TITLE`; for the add-on itself without the check. The title of one such change: `HOST: LABEL, check no longer possible` or
   `HOST: LABEL, check possible again`. At most 20
   blocks and 3800 bytes (ntfy turns longer messages into attachments), then "and N more"; the
-  footer `Host Settings on HOST`.
+  footer `Host Settings on HOST`. The target profile itself: `Target profile missing · Host
+  Settings`, `Target profile cannot be read · Host Settings` and on the next line why, what it
+  means and what to do (the detail of the status item `profile`, `hsstatus.profile_text()`), or
+  `Target profile readable again · Host Settings`; titles `HOST: target profile missing`, `HOST:
+  target profile cannot be read`, `HOST: target profile readable again`.
 - Priority (ntfy): 4 when the worst change is a danger, 3 for a warning (a check no longer
   possible is one), 2 when everything is OK again; the summary 4 with a danger, else 3. Tags:
   `rotating_light`, `warning`, `white_check_mark`.
@@ -720,7 +764,12 @@ how a file of 0.2.0 is taken in and how going back to 0.2.0 works is described t
 of findings came without a new `format`: a file of 0.1.0 holds only keys of add-ons and items,
 which are read as before (see "Findings" above). So did the coverage keys `PKG@` and `PKG@CHECK`
 in `sent` and `coverage`, what the last run found for each add-on and check the profile expects
-(`null` without a profile), for the page:
+(`null` without a profile, also a lost one), for the page. The key `@profile` in `sent` and
+`profile_lost` (`missing`, `unreadable`, `damaged` or `null`: what the last run found, for the
+status) came after 0.4.0, without a new `format` either: a file of 0.4.0 is read on, its coverage
+keys tell that the host had a profile. Going back to 0.4.0 works: `@profile` is to it a key the
+profile does not expect, dropped without a message, and `profile_lost` a field it does not read;
+with a profile that is lost it forgets the coverage keys, as it always did. The coverage:
 
 ```json
 "coverage": [{"id": "security", "label": "Security Monitor", "coverage": "unsupported",
@@ -748,6 +797,7 @@ the verb answers in the language asked for. Items, each with the link `#/notific
 | `ntfy`, `mail` | one for each channel set up (they replace `delivery`, the last message, of 0.2.0): ok when it accepted the last message or a test with the settings set now (detail: when, and the failure it ended), warning from a failure until then (since when, why, and that runs with nothing to send do not end it), none while that is not known ("not confirmed", never shown as tested); never the target |
 | `access` | only with ntfy: warning when the topic is readable or writable without a login, ok when closed, none when not checked |
 | `heartbeat` | only with a watchdog: ok when it took the last signal (detail: when, and whether it was told of a failed run or of a failing channel), warning when the signal did not get through (with the reason) or the settings do not hold, none before the first signal; never the address |
+| `profile` | only while the target profile is lost: a warning, with why and what it means (Status Board makes a task of it) |
 | `run` | ok (value: the add-ons read), none without a channel (the notifier tells nobody); `stale_after` 900 seconds, so the verb and the menu icon make it a warning when three runs are missed |
 
 Without `status.json` the verb answers "Not set up yet"; after `remove timer` the file says
@@ -769,7 +819,8 @@ contract to every answer:
 
 `expect` is resolved from the roles; `until` (only when the skip has an end) is its day at 00:00
 UTC; `set_at` is the file's `set_at`, else the file's time. Without a profile, or when the file
-cannot be read, neither field is sent, and Status Board says the host has no target profile.
+cannot be read, neither field is sent, and Status Board says the host has no target profile; when
+it is lost, the item `profile` says so from the notifier's next run on.
 `test/helper_test.py` checks that the board's rules (`hslib.validate_profile`, the twin of the
 board's `validateProfile()`) keep every part of it, also at the limits (`ext_dropped` 0).
 
@@ -812,7 +863,10 @@ helper's changes, and what the shell's navigation then shows, the end-to-end tes
 - `files`: every override file of both scopes: `scope`, `dir`, `path`, `sha256` of its bytes,
   `valid`, `error` (`unreadable`, `too-large`, `invalid`, `not-an-object`), `foreign` (how many
   things in it the editor does not manage) and `served` (whether a package with that folder is
-  served).
+  served). Each file is read once, for what `entries` and `orphans` show of it and for its
+  `sha256`: a change while `menu show` runs cannot get a checksum that lets a plan made from the
+  older content pass. A file that came meanwhile is not in `files`, one that went still is, and
+  `menu apply` refuses both (75).
 - `user`, `uid`, `paths` (the folders of both scopes), `cut` (more than 200 manifests).
 
 **`menu apply system|user`** takes a plan of at most 64 KiB on standard input:
@@ -923,7 +977,9 @@ helper's changes, and what the shell's navigation then shows, the end-to-end tes
   here) with the coverage the notifier found last (and below it the add-on's reason, or "Expected
   check is not reported"), the checks left out with reason and end. Each
   change opens the dialog: the roles as switches (from the catalog `show` sends), an add-on or
-  check, a skip (the reason goes to the helper on standard input), a remove. Without
+  check, a skip (the reason goes to the helper on standard input), a remove. A lost profile
+  (`profile_lost`) is a warning above the sections and in the section's label ("Missing", "Not
+  readable", "Not valid"), with "Set up a profile" and "Remove the profile" next to each other. Without
   administrative access the summary names the profile from the status answer, with no button.
 
 ## Tests
@@ -941,13 +997,16 @@ helper's changes, and what the shell's navigation then shows, the end-to-end tes
   no longer sent, an older version of the add-on); the coverage twins against the board's
   own cases, and the coverage of a target profile run after run (an expected add-on gone and
   back, an optional one gone, a skip that runs and ends, no access, not set up, the hour against
-  flapping, a run without a change, the memory of 0.1.0); the texts of messages; ntfy and SMTP
+  flapping, a run without a change, the memory of 0.1.0), and a profile that is lost, flaps, comes
+  back, was never known or was taken away; the texts of messages; ntfy and SMTP
   with stand-ins; every step of "Check connection" against recorded answers of a closed and an
   open server.
 - `test/run_test.py`: whole runs of `host-settings-notify.py` with stand-ins for the add-ons, the
   network, SMTP and the clock (also with a `last.json` of 0.1.0, with a target profile set up
-  first or later, and with a list of findings that breaks the rules); the own status against the
-  board's rules.
+  first or later, and with a list of findings that breaks the rules); a target profile lost in
+  every way (missing, not UTF-8, no permission, a damaged `roles` line), its return, taken away
+  with the helper's own verb, also while it is lost, a message that did not go out, and the
+  `last.json` of 0.4.0; the own status against the board's rules.
 - `test/helper_test.py`: the verbs of `host-settings.py`, the profile's among them (refusals,
   unknown roles, the file line by line, atomic write and backup, the limits, the status field),
   and the watchdog's (the URL from standard input only, 0600, never printed, not by `show`
@@ -955,7 +1014,7 @@ helper's changes, and what the shell's navigation then shows, the end-to-end tes
   menu's (`Menu`, in a throw-away tree: priority, conditions and the order of the overrides as the
   bridge has them, orphans and broken files; a plan that keeps everything else in a file, hides,
   shows again and removes an empty file; just for me never as root; every refusal leaves every
-  file as it was; a file changed meanwhile, the backups, the lock).
+  file as it was; a file changed meanwhile, also while `menu show` runs, the backups, the lock).
 - `test/heartbeat_test.py`: the addresses each adapter takes, the requests of both protocols,
   every answer (also 200 bodies that say no and `{"ok": false}`), the tries and the budget;
   `hsnotify.http` against real sockets (a redirect not followed, a timeout, a TLS error, nobody
@@ -1128,7 +1187,9 @@ check id in `last.json`, nothing more on an unchanged run. Step 13 (H5): e-mail 
 ntfy with no mail server; a new finding (3306/tcp) reaches ntfy once and fails on e-mail; the
 failure stays in `last.json`, in the status item `mail` and in the run's outcome through a run
 with nothing to send; a mail server (`smtp_sink.py`) and "Send a test message" end it once; the
-next run sends nothing to either channel. `ui.py` (step 10, last) checks the board's tasks per
+next run sends nothing to either channel. Step 14 (`profile-loss`): `profile.conf` readable for root
+only, then away: one message, the item `profile` a warning, the coverage entries in `last.json` as
+before; the file back: one message, and no gap told a second time. `ui.py` (step 10, last) checks the board's tasks per
 host, the jump to the port in Security Monitor's open frame, the expected gap with "Only what
 needs attention", that a user without administrative access sees no details and, with H1, the
 gap of `suite-unreported` as a task and in the coverage line.
@@ -1151,14 +1212,15 @@ name. The administrator again: still the name for all users. Empty plans of the 
 both files (at the end also after a failure), and after a reload the navigation is the one from
 before. No JavaScript error and no failed request of Host Settings' files.
 
-Steps 12 and 13 and the board's part of H1 need products with those rules (`hslib.not_reported_checks`,
-`hschannels.py`, `notReportedChecks` in Status Board's `lib/status.js`). Without them each notes
-that it did not check the rule. Status Board 0.4.0 and Host Settings 0.3.0 have them, so the
-manifest's `required_scenarios` lists `h1` and `h5`, and a candidate without them fails. The same
+Steps 12, 13 and 14 and the board's part of H1 need products with those rules
+(`hslib.not_reported_checks`, `hschannels.py`, `hslib.profile_loss`, `notReportedChecks` in Status
+Board's `lib/status.js`). Without them each notes that it did not check the rule. Status
+Board 0.4.0 and Host Settings 0.3.0 have those of H1 and H5, so the manifest's `required_scenarios`
+lists `h1` and `h5`, and a candidate without them fails. The same
 holds for the menu editor (`hsmenu.py` and the Cockpit tab): Host Settings 0.3.0 does not have it,
 so the scenario `menu` runs for a candidate of Host Settings that has it and is noted for the
 released combination; once a release with the editor is in the manifest, `required_scenarios`
-can list `menu`.
+can list `menu`, and `profile-loss` once one with that rule is.
 
 **The artifact** `e2e-suite` (no credential: the job looks for the test's tokens and passwords in
 it and fails on a find): `plan.json`; `manifest.json` and `manifest.md` with the commit of the

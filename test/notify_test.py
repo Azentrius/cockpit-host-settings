@@ -1382,11 +1382,11 @@ class Profiled:
         snap.update(others or {})
         return snap
 
-    def step(self, after=300, profile=True, **kw):
+    def step(self, after=300, profile=True, lost=None, **kw):
         self.now += after
         snap = self.snapshot(**kw)
         cov = hsnotify.profile_coverage(self.profile, snap, self.now, self.have - set(kw.get("gone", ()))) if profile else None
-        events, self.sent = hsnotify.changes(self.sent, snap, self.now, cov)
+        events, self.sent = hsnotify.changes(self.sent, snap, self.now, cov, lost)
         return events
 
 
@@ -1557,6 +1557,71 @@ class Coverage(unittest.TestCase):
         # set up again later: the gaps of now are told once
         self.assertEqual(cov_told(p.step(gone=["security"])), [("security@", "lost", "missing")])
         self.assertEqual(p.step(gone=["security"]), [])
+
+    def test_a_lost_profile_is_told_once_and_its_entries_stay(self):
+        p = Profiled()
+        self.assertEqual(cov_told(p.step(gone=["security"])), [("security@", "lost", "missing")])
+        before = {k: e for k, e in p.sent.items() if "@" in k}
+        events = p.step(profile=False, lost="missing", gone=["security"])
+        self.assertEqual([(e["key"], e["kind"], e["why"]) for e in events], [("@profile", "profile-lost", "missing")])
+        self.assertEqual({k: e for k, e in p.sent.items() if "@" in k and k != "@profile"}, before, "as they were")
+        self.assertEqual(p.sent["@profile"]["level"], "lost")
+        for why in ("missing", "unreadable", "damaged"):
+            self.assertEqual(p.step(profile=False, lost=why, gone=["security"]), [], "told once, whatever the reason now")
+        # back: one message, and the gap told before is not told again; its end is
+        events = p.step(gone=["security"])
+        self.assertEqual([(e["key"], e["kind"], e["to"]) for e in events], [("@profile", "profile-back", "ok")])
+        self.assertEqual(p.sent["security@"]["level"], "lost")
+        self.assertEqual(p.step(gone=["security"]), [])
+        self.assertEqual(cov_told(p.step()), [("security@", "regained", "checked")])
+        p.step(after=hsnotify.FLAP)
+        self.assertNotIn("@profile", p.sent, "forgotten after the hour against flapping")
+
+    def test_a_profile_that_was_never_known_or_was_taken_away_is_not_lost(self):
+        p = Profiled()
+        for why in ("missing", "unreadable", "damaged"):
+            self.assertEqual(p.step(profile=False, lost=why), [], "nothing remembered: nothing to lose")
+            self.assertFalse([k for k in p.sent if "@" in k])
+        p.step(gone=["security"])
+        self.assertEqual(p.step(profile=False), [], "taken away on purpose")
+        self.assertFalse([k for k in p.sent if "@" in k])
+        # taken away while it is lost: nothing told either, and nothing stays
+        p.step(gone=["security"])
+        self.assertEqual(len(p.step(profile=False, lost="missing")), 1)
+        self.assertEqual(p.step(profile=False), [])
+        self.assertFalse([k for k in p.sent if "@" in k])
+
+    def test_a_flapping_profile_is_told_once_an_hour(self):
+        p = Profiled()
+        p.step()
+        self.assertEqual(len(p.step(profile=False, lost="unreadable")), 1)
+        self.assertEqual([e["kind"] for e in p.step()], ["profile-back"])
+        self.assertEqual(p.step(profile=False, lost="unreadable"), [], "the same change within the hour waits")
+        self.assertIn("security@", p.sent, "but nothing is forgotten")
+        events = p.step(after=hsnotify.FLAP, profile=False, lost="unreadable")
+        self.assertEqual([e["kind"] for e in events], ["profile-lost"], "told after the hour, as it still holds")
+
+    def test_the_key_of_the_profile_means_nothing_to_0_4_0(self):
+        # Without its own rule the key is one the profile does not expect: dropped without a message.
+        told = {"@profile": {"level": "lost", "at": NOW, "last": {"ok>lost": NOW}, "label": "Host Settings"}}
+        pkg, _, check = "@profile".partition(hsnotify.COVERAGE)
+        self.assertEqual((pkg, check), ("", "profile"))
+        self.assertFalse(hslib.PACKAGE_RE.fullmatch(pkg), "never a package, so never expected and never held")
+        self.assertFalse(hslib.coverage_told(told), "and it is no coverage that is remembered")
+        self.assertTrue(hslib.coverage_told(dict(told, **{"security@": {"level": "ok"}})))
+        for odd in (None, [], "x", {"security@": None}, {"security#": {"level": "ok"}}):
+            self.assertFalse(hslib.coverage_told(odd))
+
+    def test_what_makes_a_profile_lost(self):
+        def loss(text):
+            return hslib.profile_loss(*hslib.parse_profile(text))
+        self.assertEqual(hslib.profile_loss(None, [], missing=True), "missing")
+        self.assertEqual(hslib.profile_loss(None, []), "unreadable")
+        for text in ("roles = wbe\n", "roles = web, mail\nset_at = 2026-10-25T10:00:00Z\n", "role = web\n", "<<<<<<< HEAD\n"):
+            self.assertEqual(loss(text), "damaged", text)
+        for text in ("", "\n".join(hslib.PROFILE_HEADER) + "\n", "# roles = web\n", "expect = security/exposure\n",
+                     "roles =\n", "roles = web\nroles = wbe\ncolour = blue\n"):
+            self.assertIsNone(loss(text), text)
 
     def test_old_last_json_keys_keep_working_with_a_profile(self):
         old = {"cronjobs#x": {"level": "warning", "at": NOW - 86400, "last": {"ok>warning": NOW - 86400}, "label": "Cron Jobs",
@@ -1889,6 +1954,38 @@ class Messages(unittest.TestCase):
         self.assertEqual((clean["priority"], clean["tags"]), (3, ["white_check_mark"]))
         empty = hsnotify.message("en", "h", snapshot={}, summary=True)
         self.assertIn("No add-on with a status was found on this host.", empty["body"])
+
+    def test_a_lost_profile_and_its_return(self):
+        def one(lang, lost, told=None):
+            event, entry = hsnotify._profile_change(told, lost, NOW)
+            return hsnotify.message(lang, "web1", events=[event]), entry
+        heads = {"missing": ("target profile missing", "Target profile missing", "Sollprofil fehlt"),
+                 "unreadable": ("target profile cannot be read", "Target profile cannot be read", "Sollprofil nicht lesbar"),
+                 "damaged": ("target profile cannot be read", "Target profile cannot be read", "Sollprofil nicht lesbar")}
+        why = {"missing": ("The file profile.conf is missing.", "Die Datei profile.conf fehlt."),
+               "unreadable": ("The notifier cannot read the file profile.conf.",
+                              "Der Notifier kann die Datei profile.conf nicht lesen."),
+               "damaged": ("The file profile.conf has no valid line “roles” any more.",
+                           "Die Datei profile.conf hat keine gültige Zeile „roles“ mehr.")}
+        self.assertEqual(sorted(heads), sorted(hslib.PROFILE_LOSS))
+        for lost in hslib.PROFILE_LOSS:
+            msg, entry = one("en", lost)
+            self.assertEqual(msg, {"title": "web1: " + heads[lost][0], "priority": 3, "tags": ["warning"], "body":
+                                   heads[lost][1] + " · Host Settings\n" + why[lost][0] + " Expected add-ons and checks are "
+                                   "no longer watched; restore the profile, or remove it in Host Settings.\n\n"
+                                   "Host Settings on web1"})
+            msg, _ = one("de", lost)
+            self.assertEqual(msg["title"], "web1: " + heads[lost][2])
+            self.assertEqual(msg["body"], heads[lost][2] + " · Host Settings\n" + why[lost][1] + " Erwartete Add-ons und "
+                             "Prüfungen werden nicht mehr überwacht; stellen Sie das Profil wieder her, oder entfernen Sie es "
+                             "in Host Settings.\n\nHost Settings auf web1")
+        msg, _ = one("en", None, entry)
+        self.assertEqual(msg, {"title": "web1: target profile readable again", "priority": 2, "tags": ["white_check_mark"],
+                               "body": "Target profile readable again · Host Settings\nExpected add-ons and checks are watched "
+                                       "again.\n\nHost Settings on web1"})
+        msg, _ = one("de", None, entry)
+        self.assertEqual((msg["title"], msg["body"].split("\n\n")[0]), ("web1: Sollprofil wieder lesbar",
+                         "Sollprofil wieder lesbar · Host Settings\nErwartete Add-ons und Prüfungen werden wieder überwacht."))
 
     def test_long_messages_fit_into_ntfy(self):
         items = [{"id": f"i{n}", "state": "warning", "detail": "x" * 190} for n in range(60)]
