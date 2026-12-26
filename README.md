@@ -275,7 +275,7 @@ system by itself.
 | **Tested** | Python 3.8 and 3.12 | the notifier, the helper and the status against Status Board's own test answers (job `python-min` and `make check`) |
 | **Checked** | four Ubuntu servers (24.04 and 26.04) | the status verbs of Cron Jobs, Image Update Monitor, Update Gaps and Security Monitor answer as an unprivileged user without network |
 | **Package installs** | Debian 13 (`.deb`), Fedora 43 (`.rpm`) (job `test`); Rocky Linux and AlmaLinux 9 and 10 (`.rpm`, for RHEL 9 and 10; job `install`) | the package installs with the distribution's own dependencies, creates its user, runs the notifier as that user, answers the status as `nobody` and removes cleanly. No Cockpit or systemd runs there. |
-| **Expected, untested** | Debian 12, Ubuntu 22.04 and the versions of Ubuntu between the tested ones, Fedora, RHEL 9 and newer, with Cockpit 264 or newer | the page in a real Cockpit there |
+| **Expected, untested** | Debian 12, Ubuntu 22.04, Fedora, RHEL 9 and newer, with Cockpit 264 or newer | the page in a real Cockpit there |
 
 ## Install, update, uninstall
 
