@@ -267,7 +267,14 @@ def profile_lost(path, last):
     profile expected (last: last.json), but the file gives none now and does not say it was taken
     away, or only root can read it and the notifier runs without root."""
     prof, bad, mtime = read_profile(path)
-    why = hslib.profile_loss(prof, bad, missing=prof is not None and mtime is None)
+    empty = False
+    if mtime is not None:
+        try:
+            with open(path, encoding="utf-8") as f:
+                empty = not f.read(1 << 16).strip()
+        except (OSError, UnicodeDecodeError):
+            prof = None
+    why = hslib.profile_loss(prof, bad, missing=prof is not None and mtime is None, empty=empty)
     if why is None:
         try:
             why = None if os.stat(path).st_mode & stat.S_IROTH else "unreadable"

@@ -192,10 +192,11 @@ problem (`hslib.profile_loss()`, with the notifier's memory, `hslib.coverage_tol
 | | The file | The memory (`sent` in `last.json`) |
 |---|---|---|
 | never set up | any | no coverage entry (`PKG@`, `PKG@CHECK`) |
-| taken away on purpose | there, readable, without a `roles` line and without a line that is not understood | any |
-| lost | `missing`; `unreadable` (no permission, not UTF-8, not a file); `damaged` (no valid `roles` line, but lines that are not understood, such as `roles = wbe`) | coverage entries |
+| taken away on purpose | there, readable, comments alone | any |
+| lost | `missing`; `unreadable` (no permission, not UTF-8, not a file); `damaged` (no valid `roles` line, but lines that are not understood, such as `roles = wbe`, or nothing in the file at all) | coverage entries |
 
-The helper never deletes the file. `profile remove` leaves its comments, and every line that is
+The helper never deletes the file. `profile remove` leaves its comments (the header where nothing
+is left), and every line that is
 not understood as a comment, so the file it leaves is always one taken away on purpose, whatever
 it held before. When there is no file while the memory holds coverage entries, it writes one with
 the header only: so a profile that is lost can be given up as well. Deleting the file by hand is

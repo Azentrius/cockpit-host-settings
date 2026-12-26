@@ -834,17 +834,17 @@ def profile_set(prof):
     return isinstance(prof, dict) and prof.get("roles") is not None
 
 
-def profile_loss(prof, bad, missing=False):
+def profile_loss(prof, bad, missing=False, empty=False):
     """Why profile.conf gives no profile although nothing in it says so on purpose, or None:
     "missing" (no file), "unreadable" (prof None) or "damaged" (no valid `roles` line, but lines
-    that are not understood). A file that can be read, without a line that is not understood and
-    without `roles`, has no profile on purpose: so `profile remove` leaves it (format_profile()).
+    that are not understood, or no line at all: empty). A file with comments alone has no profile
+    on purpose: so `profile remove` leaves it (format_profile()).
     Whether the host had a profile at all, only the memory knows (coverage_told())."""
     if missing:
         return "missing"
     if prof is None:
         return "unreadable"
-    return "damaged" if bad and not profile_set(prof) else None
+    return "damaged" if (bad or empty) and not profile_set(prof) else None
 
 
 def coverage_told(sent):
@@ -878,8 +878,9 @@ def format_profile(text, prof):
     empty lines and every line that is not a valid line of the profile stay as they are, where
     they are; a valid line stays as it is while it still holds, is changed in place when it
     holds something else now, and goes when it no longer holds (or comes twice); new lines go to
-    the end. Without a profile, a line that is not understood stays as a comment: the file then
-    says by itself that the profile was taken away on purpose (profile_loss())."""
+    the end. Without a profile, a line that is not understood stays as a comment, and a file with
+    nothing left gets the header: it then says by itself that the profile was taken away on
+    purpose (profile_loss())."""
     want = {ident: (entry, line) for ident, entry, line in _profile_lines(prof)}
     lines = (text or "").splitlines()
     out, placed = ([] if lines else list(PROFILE_HEADER)), set()
@@ -891,6 +892,8 @@ def format_profile(text, prof):
             placed.add(ident)
             out.append(raw if entry == want[ident][0] else want[ident][1])
     out += [line for ident, (_, line) in want.items() if ident not in placed]
+    if not any(line.strip() for line in out):
+        out = list(PROFILE_HEADER)
     return "\n".join(out) + "\n" if out else ""
 
 

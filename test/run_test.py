@@ -544,6 +544,17 @@ class LostProfile(unittest.TestCase):
         self.write(text)
         self.back_once(before)
 
+    def test_an_empty_file(self):
+        """A write cut short leaves no line at all; "profile remove" always leaves its comments."""
+        before = self.told()
+        with open(self.path, encoding="utf-8") as f:
+            text = f.read()
+        self.write("")
+        self.lost_once(before, "target profile cannot be read", "The file profile.conf has no valid line “roles” any more.",
+                       "damaged")
+        self.write(text)
+        self.back_once(before)
+
     def test_what_changed_meanwhile_is_told_with_the_return(self):
         self.told()
         os.remove(self.path)

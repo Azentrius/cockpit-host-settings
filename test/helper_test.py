@@ -627,6 +627,14 @@ class Profile(Base):
         self.assertEqual(self.run_profile("remove")[0], 0)
         self.assertEqual((self.text(), self.text(self.profile + ".bak")), ("# roles = wbe\n", "roles = wbe\n"))
         self.assertIsNone(self.lost())
+        # a file cut short to nothing is lost as well, and one of valid lines alone leaves the comments
+        for text in ("", "\n \n"):
+            self.write(text)
+            self.assertEqual(self.lost(), "damaged", repr(text))
+        self.write("roles = web\n")
+        self.assertEqual(self.run_profile("remove")[0], 0)
+        self.assertEqual(self.text(), "\n".join(hslib.PROFILE_HEADER) + "\n")
+        self.assertIsNone(self.lost())
 
     def test_atomic_write_and_backup(self):
         self.run_profile("roles", "web")

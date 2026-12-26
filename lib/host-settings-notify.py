@@ -128,7 +128,7 @@ def read_profile(path):
         return None, hslib.profile_loss(None, [])
     prof, bad = hslib.parse_profile(text)
     if not hslib.profile_set(prof):
-        return None, hslib.profile_loss(prof, bad)
+        return None, hslib.profile_loss(prof, bad, empty=not text.strip())
     return {"expect": hslib.resolve_expect(prof["roles"], prof["extra"]), "skip": prof["skip"]}, None
 
 
