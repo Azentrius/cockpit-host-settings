@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # The upgrade test of Host Settings, on a throw-away machine with systemd and Docker (CI, job
-# upgrade: the runner itself with the .deb; job e2e-el, suite upgrade: a Rocky Linux VM with
+# upgrade: the runner itself with the .deb; job e2e-vm, suite upgrade: a Rocky Linux VM with
 # SELinux enforcing and the .rpm, Podman standing in for Docker; never on a server). The previous
 # release, as its GitHub release serves it (test/e2e/release-asset.sh), is set up as an admin
 # would set it up; then the package of this build goes over it, as an update from the package

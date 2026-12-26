@@ -1,9 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # The end-to-end test of Host Settings, on a throw-away machine with systemd and Docker (CI, job
-# e2e: the runner itself with the .deb; job e2e-el: a Rocky Linux VM with SELinux enforcing and
-# the .rpm, Podman standing in for Docker; never on a server): the package with its real units, a
-# real ntfy server, postfix for local mail and a stand-in add-on whose state the test switches.
+# e2e: the runner itself with the .deb; job e2e-vm: a Debian 13 or Ubuntu 26.04 VM with the .deb,
+# a Rocky Linux VM with SELinux enforcing and the .rpm, Podman standing in for Docker; never on a
+# server): the package with its real units, a real ntfy server, postfix for local mail and a
+# stand-in add-on whose state the test switches.
 #
 #   sudo env OUT=e2e-session sh test/e2e/run.sh dist/cockpit-host-settings_*.deb
 #   sudo env OUT=e2e-session sh test/e2e/run.sh dist/cockpit-host-settings-*.rpm
