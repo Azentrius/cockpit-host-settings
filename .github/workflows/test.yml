@@ -320,7 +320,8 @@ jobs:
           sh tools/vm.sh copy /root/e2e "dist/"*."$PACKAGE" test/e2e/run.sh test/e2e/upgrade.sh test/e2e/watchdog.py tools/apt-update.sh
           if [ "$PACKAGE" = deb ]; then
             sh tools/vm.sh root sh /root/e2e/apt-update.sh
-            sh tools/vm.sh root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker.io openssl curl > /dev/null
+            # With the recommended packages: Debian's docker.io recommends its client, docker-cli.
+            sh tools/vm.sh root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io openssl curl > /dev/null
             sh tools/vm.sh root docker version --format "'Docker {{.Server.Version}}'"
           else
             sh tools/vm.sh root dnf install -y -q podman podman-docker openssl

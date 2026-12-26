@@ -97,7 +97,7 @@ start() {
             fi
             echo "vm.sh: no image from $from" >&2
         done
-        [ -f "$cache/$name" ] || die "$name is not at its usual place${vault:+ and not in Rocky's vault}"
+        [ -f "$cache/$name" ] || die "$name is not at its usual place${vault:+, nor in the vault}"
     fi
     echo "$sum  $cache/$name" | "$sumtool" -c - || die "$name does not match its pinned checksum"
     rm -f "$dir/disk.qcow2" "$dir/seed.img" "$dir/id_ed25519" "$dir/id_ed25519.pub"
