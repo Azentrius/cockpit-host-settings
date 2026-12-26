@@ -1,12 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.4.1 – 2026-12-26
 
 A target profile that gets lost is told instead of silently ending the watch over expected checks,
 and the menu editor no longer writes over a change made while it reads.
 
-- **Fix, a lost target profile:** when `profile.conf` was missing, could not be read or had a
-  damaged `roles` line, the notifier took the host for one without a profile: it forgot every
+- **Fix, a lost target profile:** when `profile.conf` was missing, empty, could not be read
+  or had a damaged `roles` line, the notifier took the host for one without a profile: it forgot every
   expected add-on and check it had told about and said nothing, and a check that went missing
   after that was never told. Now one message says so ("Target profile missing" or "Target profile
   cannot be read", and that expected add-ons and checks are no longer watched), what was told
