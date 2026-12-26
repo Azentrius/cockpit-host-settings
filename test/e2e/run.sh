@@ -1,9 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # The end-to-end test of Host Settings, on a throw-away machine with systemd and Docker (CI, job
-# e2e: the runner itself with the .deb; job e2e-el: a Rocky Linux VM with SELinux enforcing and
-# the .rpm, Podman standing in for Docker; never on a server): the package with its real units, a
-# real ntfy server, postfix for local mail and a stand-in add-on whose state the test switches.
+# e2e: the runner itself with the .deb; job e2e-vm: a Debian 13 or Ubuntu 26.04 VM with the .deb,
+# a Rocky Linux VM with SELinux enforcing and the .rpm, Podman standing in for Docker; never on a
+# server): the package with its real units, a real ntfy server, postfix for local mail and a
+# stand-in add-on whose state the test switches.
 #
 #   sudo env OUT=e2e-session sh test/e2e/run.sh dist/cockpit-host-settings_*.deb
 #   sudo env OUT=e2e-session sh test/e2e/run.sh dist/cockpit-host-settings-*.rpm
@@ -115,12 +116,13 @@ wait_port25() {
     for _ in $(seq 1 20); do [ "$(port25)" = "$1" ] && return 0; sleep 1; done
     return 1
 }
-# postfix off and on again. On Debian and Ubuntu postfix.service only stands for the instance
-# postfix@-.service, which does the work; on the RHEL rebuilds postfix.service is the server.
+# postfix off and on again. Up to Ubuntu 24.04 postfix.service (a oneshot) only stands for the
+# instance postfix@-.service, which does the work; since Debian's postfix 3.9.1-7 (Debian 13, Ubuntu
+# 26.04) and on the RHEL rebuilds postfix.service is the server.
 mta_stop() { systemctl stop postfix 'postfix@*' 2> /dev/null || true; }
 mta_start() {
     systemctl start postfix
-    if systemctl cat postfix@-.service > /dev/null 2>&1; then systemctl start postfix@-.service; fi
+    if [ "$(systemctl show -p Type --value postfix)" = oneshot ]; then systemctl start postfix@-.service; fi
 }
 # A test signal through the page's helper to the watchdog set up now: its answer. The timer of this
 # test runs the notifier every 5 seconds, and while a run holds the lock the signal ends with 75:

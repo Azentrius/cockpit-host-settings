@@ -250,24 +250,39 @@ jobs:
           name: upgrade-session-${{ matrix.from }}
           path: upgrade-session/
 
-  # The same end-to-end test (suite e2e) and the same upgrade test (suite upgrade, the .rpm of the
-  # previous release first) with the .rpm in a Rocky Linux VM with SELinux enforcing (tools/vm.sh:
-  # the pinned cloud image under KVM on this runner), Podman with podman-docker standing in for
-  # Docker for the ntfy server. The job fails on every SELinux denial between the mark after the
-  # set-up and the end of the test. A pilot: not yet part of the required check e2e.
-  e2e-el:
-    name: ${{ matrix.suite }} (${{ matrix.os }}, SELinux enforcing)
+  # The same tests on more systems, each in a VM (tools/vm.sh: the distribution's pinned cloud image
+  # under KVM on this runner), with the package of this build and the distribution's own Cockpit.
+  # Debian 13 and Ubuntu 26.04: the end-to-end test with the .deb, the distribution's Docker for the
+  # ntfy server; then the page in a Cockpit session with Chromium on this runner
+  # (test/e2e/session.py), which reaches the machine's Cockpit at its forwarded port 9090.
+  # Rocky Linux 9 and 10, for the RHEL rebuilds: the end-to-end test and the upgrade test (the .rpm
+  # of the previous release first) with SELinux enforcing, Podman with podman-docker standing in for
+  # Docker. These jobs fail on every SELinux denial between the mark after the set-up and the end of
+  # the test. "e2e (rocky-..., SELinux enforcing)" are required checks, so their names stay.
+  e2e-vm:
+    name: ${{ matrix.suite }} (${{ matrix.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [rocky-9, rocky-10]
-        suite: [e2e, upgrade]
+        include:
+          - { os: debian-13, name: debian-13, suite: e2e, package: deb }
+          - { os: ubuntu-26.04, name: ubuntu-26.04, suite: e2e, package: deb }
+          - { os: rocky-9, name: "rocky-9, SELinux enforcing", suite: e2e, package: rpm }
+          - { os: rocky-9, name: "rocky-9, SELinux enforcing", suite: upgrade, package: rpm }
+          - { os: rocky-10, name: "rocky-10, SELinux enforcing", suite: e2e, package: rpm }
+          - { os: rocky-10, name: "rocky-10, SELinux enforcing", suite: upgrade, package: rpm }
+    env:
+      VM_PORTS: "9090"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: matrix.package == 'deb'
+        with:
+          python-version: "3.12"
       - name: The package of this build, QEMU and cloud-init's seed tool
         run: |
           sudo sh tools/apt-update.sh
@@ -285,7 +300,7 @@ jobs:
         env:
           OS: ${{ matrix.os }}
         run: echo "name=$(sh tools/vm.sh image "$OS")" >> "$GITHUB_OUTPUT"
-      - name: The cloud image (kept between runs by its pinned name; tools/vm.sh checks its SHA-256)
+      - name: The cloud image (kept between runs by its pinned name; tools/vm.sh checks its checksum)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/azentrius-vm
@@ -297,47 +312,98 @@ jobs:
         env:
           OS: ${{ matrix.os }}
         run: sh tools/vm.sh start "$OS"
-      - name: Podman for the ntfy server, the packages and the test into the machine
+      - name: Docker or Podman for the ntfy server, the packages and the test into the machine
         env:
           SUITE: ${{ matrix.suite }}
+          PACKAGE: ${{ matrix.package }}
         run: |
-          sh tools/vm.sh root dnf install -y -q podman podman-docker openssl
-          sh tools/vm.sh root touch /etc/containers/nodocker
-          sh tools/vm.sh copy /root/e2e dist/*.rpm test/e2e/run.sh test/e2e/upgrade.sh test/e2e/watchdog.py
+          sh tools/vm.sh copy /root/e2e "dist/"*."$PACKAGE" test/e2e/run.sh test/e2e/upgrade.sh test/e2e/watchdog.py tools/apt-update.sh
+          if [ "$PACKAGE" = deb ]; then
+            sh tools/vm.sh root sh /root/e2e/apt-update.sh
+            # With the recommended packages: Debian's docker.io recommends its client, docker-cli.
+            sh tools/vm.sh root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io openssl curl > /dev/null
+            sh tools/vm.sh root docker version --format "'Docker {{.Server.Version}}'"
+          else
+            sh tools/vm.sh root dnf install -y -q podman podman-docker openssl
+            sh tools/vm.sh root touch /etc/containers/nodocker
+          fi
           if [ "$SUITE" = upgrade ]; then sh tools/vm.sh copy /root/e2e/previous "previous/$PREVIOUS_RPM"; fi
       - name: The SELinux check catches a denial on purpose; then the mark in the audit log
+        if: matrix.package == 'rpm'
         run: |
           sh tools/vm.sh avc-selftest
           sh tools/vm.sh avc-mark
       - name: The test in the machine (test/e2e/run.sh or upgrade.sh as root)
         env:
           SUITE: ${{ matrix.suite }}
+          PACKAGE: ${{ matrix.package }}
         run: |
           case $SUITE in
-            e2e) sh tools/vm.sh root sh -c "'cd /root/e2e && OUT=/root/e2e/session sh run.sh /root/e2e/*.rpm'" ;;
+            e2e) sh tools/vm.sh root sh -c "'cd /root/e2e && OUT=/root/e2e/session sh run.sh /root/e2e/*.$PACKAGE'" ;;
             upgrade) sh tools/vm.sh root sh -c "'cd /root/e2e && OUT=/root/e2e/session sh upgrade.sh /root/e2e/previous/$PREVIOUS_RPM /root/e2e/*.rpm'" ;;
             *) echo "unknown suite $SUITE"; exit 1 ;;
           esac
       - name: No SELinux denials during the test
+        if: matrix.package == 'rpm'
         run: sh tools/vm.sh avc-check
+      - name: Browser for the session (Playwright, Chromium from its CDN, two tries)
+        if: matrix.package == 'deb'
+        timeout-minutes: 10
+        run: |
+          pip install -q -r test/requirements.txt
+          for try in 1 2; do
+            timeout --kill-after=10s 4m python -m playwright install chromium > /dev/null && exit 0
+            echo "::warning::playwright install failed or hung (try $try)"
+          done
+          exit 1
+      # run.sh removed the package and left the settings; the override file it left goes first, so
+      # that Cockpit's menu is its own.
+      - name: The package once more, Cockpit's web server and two users in the machine
+        if: matrix.package == 'deb'
+        run: |
+          admin_pw=$(openssl rand -hex 16)
+          plain_pw=$(openssl rand -hex 16)
+          echo "::add-mask::$admin_pw"
+          echo "::add-mask::$plain_pw"
+          printf 'ADMIN_USER=hsadmin\nADMIN_PW=%s\nPLAIN_USER=hsplain\nPLAIN_PW=%s\nNEW_VERSION=%s\n' \
+            "$admin_pw" "$plain_pw" "$(sh tools/check-version.sh)" >> "$GITHUB_ENV"
+          sh tools/vm.sh root sh -es << EOF
+          export DEBIAN_FRONTEND=noninteractive
+          rm -f /etc/cockpit/systemd.override.json
+          apt-get install -y -qq --no-install-recommends cockpit-ws cockpit-system /root/e2e/*.deb < /dev/null > /dev/null
+          dpkg-query -W cockpit-ws cockpit-bridge cockpit-system cockpit-host-settings
+          useradd -m -s /bin/bash -G sudo hsadmin
+          useradd -m -s /bin/bash hsplain
+          printf 'hsadmin:%s\nhsplain:%s\n' '$admin_pw' '$plain_pw' | chpasswd
+          systemctl start cockpit.socket
+          EOF
+          for user_pw in "hsadmin:$admin_pw" "hsplain:$plain_pw"; do
+            code=$(curl -sk -u "$user_pw" -o /dev/null -w '%{http_code}' https://127.0.0.1:9090/cockpit/login)
+            echo "login ${user_pw%%:*}: HTTP $code"
+            [ "$code" = 200 ]
+          done
+      - name: The page in a Cockpit session (test/e2e/session.py)
+        if: matrix.package == 'deb'
+        run: python test/e2e/session.py e2e-vm
       - name: Report and logs
         if: always()
         env:
           OS: ${{ matrix.os }}
           SUITE: ${{ matrix.suite }}
         run: |
-          mkdir -p e2e-el
-          sh tools/vm.sh fetch e2e-el /root/e2e/session || true
-          sh tools/vm.sh logs e2e-el || true
-          if [ -f e2e-el/root/e2e/session/report.md ]; then
-            { echo "### $SUITE, $OS"; cat e2e-el/root/e2e/session/report.md; } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p e2e-vm
+          sh tools/vm.sh fetch e2e-vm /root/e2e/session || true
+          sh tools/vm.sh logs e2e-vm || true
+          if [ -f e2e-vm/root/e2e/session/report.md ]; then
+            { echo "### $SUITE, $OS"; cat e2e-vm/root/e2e/session/report.md; } >> "$GITHUB_STEP_SUMMARY"
           fi
+          if [ -f e2e-vm/session.md ]; then cat e2e-vm/session.md >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Keep the report and the logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.suite }}-${{ matrix.os }}
-          path: e2e-el/
+          path: e2e-vm/
 
   # Secrets in the files and in the whole history (gitleaks, pinned with its checksum). The
   # findings are redacted in the log; GitHub's own secret scanning with push protection runs
