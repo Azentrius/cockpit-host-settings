@@ -848,7 +848,7 @@ JSON object is ignored. The bridge loads all this when the session starts and ag
 Shell starts anew, so reloading Cockpit in the browser is enough. `hsmenu.load()` does the same,
 except that it does not check a manifest's `requires`. What a real bridge serves after the
 helper's changes, and what the shell's navigation then shows, the end-to-end tests check (below,
-"Tests": job `e2e`, job `e2e-el`, E2E-1).
+"Tests": job `e2e`, job `e2e-vm`, E2E-1).
 
 **`menu show`** prints one object:
 
@@ -1107,18 +1107,30 @@ helper's changes, and what the shell's navigation then shows, the end-to-end tes
   version, this build carries the version of 0.2.0 itself: apt would see nothing to do, so
   `dpkg -i` installs one package over the other, and the test checks that the notifier installed
   is the one of the package meant.
-- Job `e2e-el` (`tools/vm.sh` and `test/e2e/run.sh` with the `.rpm`, suite `e2e`; suite `upgrade`
-  runs `test/e2e/upgrade.sh` with the `.rpm` of the previous release first): the same tests in a Rocky
-  Linux 9 or 10 VM under KVM on the runner, from a cloud image pinned by name and SHA-256, with
-  SELinux enforcing and auditd running (both checked), ntfy in Podman with `podman-docker`, postfix
-  from the distribution. `vm.sh avc-mark` marks the audit log after the set-up, `vm.sh avc-check`
-  fails on any `AVC`, `USER_AVC`, `SELINUX_ERR` or `USER_SELINUX_ERR` record after the mark (and
-  when it cannot read the log or finds no records at all). Before that, `vm.sh avc-selftest`
-  causes a denial on purpose (root entering `httpd_t` with `/usr/bin/true`) and fails unless the
-  check catches it. The override file for all users of the menu step has the context SELinux gives
-  its path (`restorecon -n -v` would change nothing), and the bridge reads it without a denial.
-  Report, journal, audit log and console
-  are in the artifacts `e2e-rocky-9`, `e2e-rocky-10`, `upgrade-rocky-9` and `upgrade-rocky-10`.
+- Job `e2e-vm` on Debian 13 and Ubuntu 26.04 (`tools/vm.sh` and `test/e2e/run.sh` with the `.deb`):
+  the same test in a VM under KVM on the runner, from the distribution's cloud image pinned by name
+  and checksum, with ntfy in the distribution's Docker (`docker.io`), its postfix and its Cockpit
+  (337 and 360); the real Uptime Kuma runs in job `e2e` only, here the stand-in. Then the page in a
+  Cockpit session (`test/e2e/session.py`): the package is installed once more over the settings the
+  test left, and Chromium on the runner logs in to the machine's Cockpit at its forwarded port 9090.
+  As an administrator in English: Host Settings through Cockpit's menu, this build's version, the
+  Notifications tab with the server and the address set there, "Send a test message" for e-mail
+  taken by the mail server, the Cockpit tab with each entry under the name the navigation has. As a
+  user without administrative access in German: the summary and no button of a channel, the Cockpit
+  tab with Cockpit's German names. No JavaScript error and no failed request of the page's files.
+  The upgrade test does not run on these systems. Report, screenshots, journal and console are in
+  the artifacts `e2e-debian-13` and `e2e-ubuntu-26.04`.
+- Job `e2e-vm` on Rocky Linux 9 and 10 (the same with the `.rpm`, suite `e2e`; suite `upgrade` runs
+  `test/e2e/upgrade.sh` with the `.rpm` of the previous release first): the same tests, without the
+  Cockpit session, with SELinux enforcing and auditd running (both checked), ntfy in Podman with
+  `podman-docker`, postfix from the distribution. `vm.sh avc-mark` marks the audit log after the
+  set-up, `vm.sh avc-check` fails on any `AVC`, `USER_AVC`, `SELINUX_ERR` or `USER_SELINUX_ERR`
+  record after the mark (and when it cannot read the log or finds no records at all). Before that,
+  `vm.sh avc-selftest` causes a denial on purpose (root entering `httpd_t` with `/usr/bin/true`) and
+  fails unless the check catches it. The override file for all users of the menu step has the
+  context SELinux gives its path (`restorecon -n -v` would change nothing), and the bridge reads it
+  without a denial. Report, journal, audit log and console are in the artifacts `e2e-rocky-9`,
+  `e2e-rocky-10`, `upgrade-rocky-9` and `upgrade-rocky-10`.
 - E2E-1, the shared suite (`test/e2e-suite/`, below): Security Monitor, Host Settings and Status
   Board with their real packages on the runner, for every candidate of each of them and before
   every release.
