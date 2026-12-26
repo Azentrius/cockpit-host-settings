@@ -1,43 +1,45 @@
 {
  "schema": 1,
  "about": "The released combination of the shared suite (E2E-1, .github/workflows/suite.yml). A candidate replaces its own component; the others are built from the commits here. Change it in a pull request after a release, then move the pin of suite.yml in the callers of Status Board and Security Monitor to the merged commit. package is informational for now: the suite builds every component from its commit and records whether the .deb has the bytes of the release.",
- "combination": "M1: Status Board 0.4.0, Host Settings 0.3.0, Security Monitor 0.4.1",
+ "combination": "M1: Status Board 0.4.1, Host Settings 0.4.1, Security Monitor 0.4.2",
  "required_scenarios": [
   "h1",
-  "h5"
+  "h5",
+  "menu",
+  "profile-loss"
  ],
  "components": {
   "security-monitor": {
    "repository": "Azentrius/cockpit-security-monitor",
-   "tag": "v0.4.1",
-   "commit": "55e6aa1fe08b1634c9572a4fa5d7dacf5f008717",
+   "tag": "v0.4.2",
+   "commit": "3373b9e7d7d4495115080a10c9310438dda25d5f",
    "package": {
     "name": "cockpit-security-monitor",
-    "version": "0.4.1-1",
-    "deb": "cockpit-security-monitor_0.4.1-1_all.deb",
-    "sha256": "d7e23f8ce9f8f59e0ce8d20be33660c50e92a535c9c864b126e741c569b883ab"
+    "version": "0.4.2-1",
+    "deb": "cockpit-security-monitor_0.4.2-1_all.deb",
+    "sha256": "92a8d74528b2d474e8bf1f198de02e3bfd5f5f6731fdfc089223877f0fdd47ea"
    }
   },
   "host-settings": {
    "repository": "Azentrius/cockpit-host-settings",
-   "tag": "v0.3.0",
-   "commit": "daf10073bff665d745d320d21c3329c39d26bd87",
+   "tag": "v0.4.1",
+   "commit": "acfcb8cb0d1e1f98523bf2a2c882ab2af9788b29",
    "package": {
     "name": "cockpit-host-settings",
-    "version": "0.3.0-1",
-    "deb": "cockpit-host-settings_0.3.0-1_all.deb",
-    "sha256": "e8769eddf43e2d47f76a37c5ca1b5494259ede68af61897d872cd6097466c640"
+    "version": "0.4.1-1",
+    "deb": "cockpit-host-settings_0.4.1-1_all.deb",
+    "sha256": "c9b260f7e35c81c1ea22d80f1b85199b79c91e4fa3273c82e57356a29d279633"
    }
   },
   "status-board": {
    "repository": "Azentrius/cockpit-status-board",
-   "tag": "v0.4.0",
-   "commit": "04d49d1b9ef03f5327b18572e5799975dcf30cc3",
+   "tag": "v0.4.1",
+   "commit": "295cc1d868db5009fbbc9802c16ba43a2762831b",
    "package": {
     "name": "cockpit-status-board",
-    "version": "0.4.0-1",
-    "deb": "cockpit-status-board_0.4.0-1_all.deb",
-    "sha256": "7175fb7273d3eca90b39b0979b3d7c3af66ca32b156ea088be760b95db431d17"
+    "version": "0.4.1-1",
+    "deb": "cockpit-status-board_0.4.1-1_all.deb",
+    "sha256": "1184e19819bde42e3a4d61c45e1815beb7a8de9fc523d568d168b4b6601d7466"
    }
   }
  }

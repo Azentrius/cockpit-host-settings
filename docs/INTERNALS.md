@@ -1143,8 +1143,8 @@ head.
 
 **The released combination** (`suite-manifest.json`): for each product its repository, tag, full
 commit and, for now informational, the package of the release (name, version, `.deb` and its
-SHA-256), and `required_scenarios` (below). At present Status Board 0.4.0, Host Settings 0.3.0 and
-Security Monitor 0.4.1, the commits of their tags. After a release: change the manifest in a pull
+SHA-256), and `required_scenarios` (below). At present Status Board 0.4.1, Host Settings 0.4.1 and
+Security Monitor 0.4.2, the commits of their tags. After a release: change the manifest in a pull
 request of Host Settings, then move the pin in the callers of Status Board and Security Monitor
 to the merged commit, each in a pull request of its own.
 
@@ -1215,13 +1215,10 @@ before. No JavaScript error and no failed request of Host Settings' files.
 
 Steps 12, 13 and 14 and the board's part of H1 need products with those rules
 (`hslib.not_reported_checks`, `hschannels.py`, `hslib.profile_loss`, `notReportedChecks` in Status
-Board's `lib/status.js`). Without them each notes that it did not check the rule. Status
-Board 0.4.0 and Host Settings 0.3.0 have those of H1 and H5, so the manifest's `required_scenarios`
-lists `h1` and `h5`, and a candidate without them fails. The same
-holds for the menu editor (`hsmenu.py` and the Cockpit tab): Host Settings 0.3.0 does not have it,
-so the scenario `menu` runs for a candidate of Host Settings that has it and is noted for the
-released combination; once a release with the editor is in the manifest, `required_scenarios`
-can list `menu`, and `profile-loss` once one with that rule is.
+Board's `lib/status.js`). Without them each notes that it did not check the rule, and
+so does the scenario `menu` without the menu editor (`hsmenu.py` and the Cockpit tab). The released
+combination has all of them, so the manifest's `required_scenarios` lists `h1`, `h5`, `menu` and
+`profile-loss`, and a candidate without one of them fails.
 
 **The artifact** `e2e-suite` (no credential: the job looks for the test's tokens and passwords in
 it and fails on a find): `plan.json`; `manifest.json` and `manifest.md` with the commit of the
