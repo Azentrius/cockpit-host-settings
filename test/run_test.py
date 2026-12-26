@@ -10,10 +10,12 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import stat
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.join(HERE, "..", "lib")
@@ -25,9 +27,17 @@ import hsproc  # noqa: E402
 import hsstatus  # noqa: E402
 from notify_test import CLOSED, TOKEN, Http, Runner, Smtp, lstat_of, ok, status_doc  # noqa: E402
 
-spec = importlib.util.spec_from_file_location("host_settings_notify", os.path.join(LIB, "host-settings-notify.py"))
-notify = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(notify)
+
+
+def module(name, file):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(LIB, file))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+notify = module("host_settings_notify", "host-settings-notify.py")
+helper = module("host_settings", "host-settings.py")
 
 NOW = hslib.parse_time("2026-10-19T19:00:00Z")
 CRON = "/usr/lib/cockpit-cronjobs/cronjobs-status"
@@ -406,6 +416,238 @@ class WithProfile(unittest.TestCase):
         sent = host.file("last.json")["sent"]
         self.assertEqual({k: e["level"] for k, e in sent.items()},
                          {"cronjobs#failed": "warning", "cronjobs@": "ok", "update-gaps@": "ok", "security@": "lost"})
+
+
+class LostProfile(unittest.TestCase):
+    """Whole runs on a host whose target profile the notifier knows (its gaps are told: this host has
+    no Security Monitor and no Image Update Monitor), and which then has none: lost, or taken away."""
+
+    HOUR = 3600
+    LOST = "Expected add-ons and checks are no longer watched; restore the profile, or remove it in Host Settings."
+
+    def setUp(self):
+        self.host = Host()
+        self.path = os.path.join(self.host.dir, "profile.conf")
+        self.saved = {k: getattr(helper, k) for k in ("need_root", "STATE_DIR")}
+        helper.need_root, helper.STATE_DIR = lambda: None, self.host.state
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            setattr(helper, k, v)
+
+    def write(self, text):
+        with open(self.path, "wb") as f:
+            f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+
+    def verb(self, *rest):
+        """A change of the page: host-settings.py profile ..."""
+        with redirect_stdout(io.StringIO()):
+            return helper.do_profile(list(rest), self.path, os.path.join(self.host.dir, "lock"), None, self.host.now)
+
+    def step(self, after=300):
+        """One run; the messages it sent."""
+        n = len(self.host.posts())
+        self.host.now += after
+        code, out = self.host.run()
+        self.assertEqual(code, 0, out)
+        self.out = out
+        return self.host.posts()[n:]
+
+    def sent(self, coverage=True):
+        return {k: e for k, e in self.host.file("last.json")["sent"].items() if ("@" in k) == coverage}
+
+    def item(self, lang="en"):
+        doc = hsstatus.localize(self.host.file("status.json"), lang, self.host.now)
+        return next((i for i in doc["items"] if i["id"] == "profile"), None)
+
+    def told(self):
+        """The profile set up by the page, and its gaps told."""
+        self.verb("roles", "web")
+        msgs = self.step()
+        self.assertIn("Check no longer possible · Security Monitor", msgs[0]["message"])
+        self.assertEqual(self.step(), [])
+        self.assertIsNone(self.item())
+        return self.sent()
+
+    def lost_once(self, before, title, why, reason):
+        msgs = self.step()
+        self.assertEqual([(m["title"], m["message"].split("\n\n")[0].split("\n")[1]) for m in msgs],
+                         [("h: " + title, why + " " + self.LOST)])
+        last = self.host.file("last.json")
+        self.assertEqual((last["format"], last["profile_lost"], last["coverage"]), (1, reason, None))
+        self.assertEqual({k: e for k, e in self.sent().items() if k != "@profile"}, before, "the entries stay as they were")
+        self.assertIn(f"target profile {reason}", self.out)
+        self.assertEqual((self.item()["state"], self.item()["title"], self.item()["detail"]),
+                         ("warning", "Target profile", why + " " + self.LOST))
+        for _ in range(2):
+            self.assertEqual(self.step(), [], "an unchanged run is silent")
+        self.assertEqual(self.item()["state"], "warning", "the status says it as long as it holds")
+        self.assertEqual({k: e for k, e in self.sent().items() if k != "@profile"}, before)
+
+    def back_once(self, before):
+        msgs = self.step()
+        self.assertEqual([m["title"] for m in msgs], ["h: target profile readable again"])
+        self.assertNotIn("Security Monitor", msgs[0]["message"], "a gap told before is not told again")
+        self.assertIsNone(self.item())
+        self.assertIsNone(self.host.file("last.json")["profile_lost"])
+        self.assertEqual({k: e["level"] for k, e in self.sent().items() if k != "@profile"},
+                         {k: e["level"] for k, e in before.items()})
+        self.assertEqual(self.step(), [])
+
+    def test_never_set_up_says_nothing(self):
+        for text in (None, "\n".join(hslib.PROFILE_HEADER) + "\n", "roles = wbe\n", b"\xff\xfe"):
+            if text is not None:
+                self.write(text)
+            msgs = self.step()
+            self.assertEqual([m["title"] for m in msgs], ["h: messages set up"] if text is None else [], text)
+            self.assertEqual(self.sent(), {})
+            self.assertIsNone(self.item(), text)
+            self.assertIsNone(self.host.file("last.json")["profile_lost"])
+
+    def test_the_file_is_missing(self):
+        before = self.told()
+        with open(self.path, "rb") as f:
+            text = f.read()
+        os.remove(self.path)
+        self.lost_once(before, "target profile missing", "The file profile.conf is missing.", "missing")
+        self.write(text)
+        self.back_once(before)
+
+    def test_the_file_cannot_be_read(self):
+        before = self.told()
+        with open(self.path, "rb") as f:
+            text = f.read()
+        self.write(text + b"# caf\xe9\n")
+        self.lost_once(before, "target profile cannot be read", "The notifier cannot read the file profile.conf.", "unreadable")
+        os.remove(self.path)
+        os.mkdir(self.path)
+        self.assertEqual(self.step(), [], "a folder in its place: still lost, told already")
+        os.rmdir(self.path)
+        self.write(text)
+        self.back_once(before)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every file")
+    def test_the_notifier_may_not_read_the_file(self):
+        before = self.told()
+        os.chmod(self.path, 0)
+        self.lost_once(before, "target profile cannot be read", "The notifier cannot read the file profile.conf.", "unreadable")
+        os.chmod(self.path, 0o644)
+        self.back_once(before)
+
+    def test_a_damaged_roles_line(self):
+        before = self.told()
+        with open(self.path, encoding="utf-8") as f:
+            text = f.read()
+        self.write(text.replace("roles = web", "roles = wbe"))
+        self.lost_once(before, "target profile cannot be read", "The file profile.conf has no valid line “roles” any more.",
+                       "damaged")
+        self.write(text)
+        self.back_once(before)
+
+    def test_an_empty_file(self):
+        """A write cut short leaves no line at all; "profile remove" always leaves its comments."""
+        before = self.told()
+        with open(self.path, encoding="utf-8") as f:
+            text = f.read()
+        self.write("")
+        self.lost_once(before, "target profile cannot be read", "The file profile.conf has no valid line “roles” any more.",
+                       "damaged")
+        self.write(text)
+        self.back_once(before)
+
+    def test_what_changed_meanwhile_is_told_with_the_return(self):
+        self.told()
+        os.remove(self.path)
+        self.step()
+        shutil.rmtree(os.path.join(self.host.root, "cronjobs"))
+        self.assertEqual(self.step(), [], "not watched while the profile is lost")
+        # set up anew on the page, with another role: what it does not expect is forgotten quietly
+        self.verb("roles", "build")
+        msgs = self.step()
+        self.assertEqual([m["title"] for m in msgs], ["h: 2 changes"])
+        self.assertEqual(msgs[0]["message"].split("\n\n")[:2], [
+            "Check no longer possible · Cron Jobs\nthe add-on is not installed",
+            "Target profile readable again · Host Settings\nExpected add-ons and checks are watched again."])
+        self.assertNotIn("image-updates@", self.sent())
+        self.assertEqual(self.step(), [])
+
+    def test_taken_away_on_the_page_is_not_lost(self):
+        self.told()
+        self.verb("remove")
+        self.assertEqual(self.step(), [])
+        self.assertEqual(self.sent(), {}, "the entries are forgotten, as before")
+        self.assertIsNone(self.item())
+        # also with lines that never counted: they stay, as comments, and say nothing about a loss
+        self.write("roles = web\ncolour = blue\nroles = wbe\n")
+        self.assertEqual(len(self.step(self.HOUR)), 1)
+        self.verb("remove")
+        with open(self.path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "# colour = blue\n# roles = wbe\n")
+        self.assertEqual(self.step(), [])
+        self.assertEqual(self.sent(), {})
+        # by hand: a file without a profile says so as well
+        self.write("roles = web\n")
+        self.assertEqual(len(self.step(self.HOUR)), 1)
+        self.write("# no profile here\n")
+        self.assertEqual(self.step(), [])
+        self.assertEqual(self.sent(), {})
+
+    def test_taken_away_on_the_page_while_it_is_lost(self):
+        for damage in (lambda: os.remove(self.path), lambda: self.write("roles = wbe\n")):
+            self.told()
+            damage()
+            self.assertEqual(len(self.step(self.HOUR)), 1)
+            self.verb("remove")
+            self.assertTrue(os.path.isfile(self.path), "the file says there is none")
+            self.assertEqual(self.step(), [])
+            self.assertEqual((self.sent(), self.item()), ({}, None))
+            self.assertEqual(self.step(), [])
+            self.host.now += self.HOUR
+
+    def test_nothing_sent_means_it_is_told_again(self):
+        before = self.told()
+        os.remove(self.path)
+        self.host.http.answers[("POST", "https://ntfy.example.com/", "auth")] = "network"
+        self.step()
+        self.assertNotIn("@profile", self.sent())
+        self.assertEqual(self.sent(), before, "nothing is forgotten")
+        self.assertEqual(self.item()["state"], "warning", "the status says it all the same")
+        self.host.http.answers[("POST", "https://ntfy.example.com/", "auth")] = (200, "{}")
+        self.lost_once(before, "target profile missing", "The file profile.conf is missing.", "missing")
+
+    def test_the_last_json_of_0_4_0(self):
+        # As 0.4.0 wrote it with the profile "roles =": no profile_lost, no "@profile".
+        at = NOW - 300
+
+        def entry(level, cov, label, last):
+            return {"level": level, "coverage": cov, "at": at, "last": last, "label": label}
+        sent = {"cronjobs@": entry("ok", "checked", "Cronjobs", {}), "update-gaps@": entry("ok", "checked", "Update-Gaps", {}),
+                "security@": entry("lost", "missing", "Security Monitor", {"ok>lost": NOW - 86400})}
+        old = {"format": 1, "baseline_at": "2026-10-18T09:00:00Z", "sent": sent, "seen": {}, "access": None,
+               "coverage": [{"id": "security", "label": "Security Monitor", "coverage": "missing", "gaps": []}],
+               "channels": {}, "run": {"at": hslib.iso(at), "took_ms": 10, "addons": 2, "bad_lines": []}}
+        with open(os.path.join(self.host.state, "last.json"), "w", encoding="utf-8") as f:
+            json.dump(old, f)
+        self.lost_once(sent, "target profile missing", "The file profile.conf is missing.", "missing")
+        self.write("roles =\n")
+        self.back_once(sent)
+        # What 0.4.0 finds when it comes back: the same format, and the entries it knows.
+        self.assertEqual(self.host.file("last.json")["format"], 1)
+        self.assertEqual({k: sorted(e) for k, e in self.sent().items() if k != "@profile"}, {k: sorted(e) for k, e in sent.items()})
+
+    def test_the_item_by_the_boards_rules_in_both_languages(self):
+        for why in hslib.PROFILE_LOSS:
+            info = {"channels": ["mail"], "channel_health": {}, "run": {"at": hslib.iso(NOW), "addons": 4}, "profile_lost": why}
+            for lang, title, summary in (("en", "Target profile", "Needs attention: Target profile."),
+                                         ("de", "Sollprofil", "Braucht Aufmerksamkeit: Sollprofil.")):
+                doc = hsstatus.localize(hsstatus.status_file(info, "0.4.0"), lang, NOW)
+                good, st = hslib.validate_status(json.dumps(doc), "host-settings")
+                self.assertTrue(good, st)
+                self.assertEqual((st["state"], st["summary"], st["ext_dropped"]), ("warning", summary, 0))
+                item = next(i for i in st["items"] if i["id"] == "profile")
+                self.assertEqual((item["state"], item["title"], item["detail"]),
+                                 ("warning", title, hsstatus.profile_text(lang, why)), "nothing cut")
+        self.assertNotIn("profile", [i["id"] for i in hsstatus.document(dict(info, profile_lost=None), "en", "0.4.0")["items"]])
 
 
 class OwnStatus(unittest.TestCase):

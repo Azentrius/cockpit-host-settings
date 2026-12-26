@@ -116,17 +116,20 @@ def read_heartbeat(env):
 
 
 def read_profile(path):
-    """The host's target profile as profile_coverage() takes it ({expect, skip}), or None
-    without one (or when the file cannot be read)."""
+    """(profile, loss): the host's target profile as profile_coverage() takes it ({expect,
+    skip}), or None without one, and then why it may be lost (hslib.profile_loss()): the file is
+    missing, cannot be read or is damaged. None for both: it says that there is no profile."""
     try:
         with open(path, encoding="utf-8") as f:
             text = f.read(1 << 16)
+    except FileNotFoundError:
+        return None, hslib.profile_loss(None, [], missing=True)
     except (OSError, UnicodeDecodeError):
-        return None
-    prof, _ = hslib.parse_profile(text)
+        return None, hslib.profile_loss(None, [])
+    prof, bad = hslib.parse_profile(text)
     if not hslib.profile_set(prof):
-        return None
-    return {"expect": hslib.resolve_expect(prof["roles"], prof["extra"]), "skip": prof["skip"]}
+        return None, hslib.profile_loss(prof, bad, empty=not text.strip())
+    return {"expect": hslib.resolve_expect(prof["roles"], prof["extra"]), "skip": prof["skip"]}, None
 
 
 def read_token(path):
@@ -207,7 +210,7 @@ def write_status(env, last, cfg):
     if not last.get("run"):
         return
     info = {"channels": hslib.channels(cfg), "delivery": last.get("delivery"), "access": last.get("access"),
-            "run": last["run"], "heartbeat": heartbeat_info(env),
+            "run": last["run"], "heartbeat": heartbeat_info(env), "profile_lost": last.get("profile_lost"),
             "channel_health": hschannels.health(hschannels.records_of(last.get("channels")), cfg)}
     write_atomic(env.path("status.json"), hsstatus.status_file(info, hsstatus.version()), 0o644)
 
@@ -261,10 +264,12 @@ def do_run(env):
     lang = cfg["language"]
     env.stage = "collect"
     snapshot = hsnotify.collect(lang, now, env.runner, env.root, env.lstat)
-    profile = read_profile(env.profile)
+    profile, loss = read_profile(env.profile)
     coverage = hsnotify.profile_coverage(profile, snapshot, now, hsnotify.installed(env.root)) if profile else None
     chans = hslib.channels(cfg)
     sent = last.get("sent") if isinstance(last.get("sent"), dict) else {}
+    # Lost, not merely absent: the memory holds what a profile expected.
+    lost = loss if hslib.coverage_told(sent) else None
     told = None
     if chans:
         summary = not last.get("baseline_at")
@@ -280,7 +285,8 @@ def do_run(env):
             count = len(problems) + len(gaps)
         else:
             # A profile set up since the last run: its gaps are changes from OK, told once.
-            events, new_sent = hsnotify.changes(sent, snapshot, now, coverage)
+            # One that is lost is told once itself, and what it expected stays remembered.
+            events, new_sent = hsnotify.changes(sent, snapshot, now, coverage, lost)
             msg = hsnotify.message(lang, env.host, events=events) if events else None
             count = len(events)
         if msg:
@@ -316,7 +322,7 @@ def do_run(env):
             access = dict(hsnotify.access_of(steps, access), at=hslib.iso(now), target=target(cfg), full=False,
                           steps=steps)
     last.update(format=hsnotify.FORMAT, sent=sent, seen=seen_of(snapshot), access=access,
-                coverage=coverage[0] if coverage else None, channels=records,
+                coverage=coverage[0] if coverage else None, profile_lost=lost, channels=records,
                 run={"at": hslib.iso(now), "took_ms": int((time.monotonic() - started) * 1000),
                      "addons": len(snapshot), "bad_lines": bad})
     env.stage = "state"
@@ -327,8 +333,8 @@ def do_run(env):
     # failed makes it a failure: one that did not accept this run's message, even when another
     # took it and it is not sent again, and one that failed before and has not accepted a
     # message or a test since, also when this run had nothing to send. An add-on that cannot be
-    # read or a gap in what the profile expects is a finding, told through the messages, and no
-    # failure of the notifier.
+    # read, a gap in what the profile expects or a lost profile is a finding, told through the
+    # messages, and no failure of the notifier.
     env.stage = "done"
     failing = hschannels.failing(records, cfg)
     failed_now = any(not r.get("ok") for r in (told or {}).values())
@@ -337,6 +343,7 @@ def do_run(env):
     env.saved = (last, cfg)
     bad_addons = sorted(p for p, a in snapshot.items() if a["kind"] in hsnotify.ERROR_KINDS)
     print(f"{len(snapshot)} add-ons" + (f", not readable: {', '.join(bad_addons)}" if bad_addons else "") +
+          (f", target profile {lost}" if lost else "") +
           ("" if told is None else ", message: " + ", ".join(f"{c} {r['reason']}" for c, r in sorted(told.items()))) +
           (", failing: " + ", ".join(f"{c} {why}" for c, why in failing) if failing else ""),
           file=env.out)

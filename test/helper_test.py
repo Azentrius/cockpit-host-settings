@@ -554,10 +554,12 @@ class Profile(Base):
                                       "skip = security: an add-on alone does not count\n"
                                       "set_at = 2026-10-19T19:00:00Z\n"
                                       "expect = cronjobs/cron\n")
-        # the profile removed: its lines go, every other line stays
+        # the profile removed: its lines go, comments stay, and a line that is not understood stays
+        # as a comment, so that the file says there is no profile on purpose
         self.assertEqual(self.run_profile("remove")[:2], (0, "Profile removed: this host has no target profile any more.\n"))
-        self.assertEqual(self.text(), "# my notes\n\ncolour = blue\n# the CVE feed is off\nroles = nonsense\n"
-                                      "skip = security: an add-on alone does not count\n")
+        self.assertEqual(self.text(), "# my notes\n\n# colour = blue\n# the CVE feed is off\n# roles = nonsense\n"
+                                      "# skip = security: an add-on alone does not count\n")
+        self.assertIsNone(hslib.profile_loss(*hslib.parse_profile(self.text())))
         self.assertNotIn("profile", json.loads(self.status()))
         self.assertEqual(self.run_profile("remove")[:2], (0, "Nothing changed.\n"))
 
@@ -580,6 +582,59 @@ class Profile(Base):
         self.run_profile("skip", "add", "security/fail2ban", "2027-01-01", reason="two")
         self.assertEqual(hslib.parse_profile(self.text())[0]["skip"],
                          [{"check": "security/fail2ban", "until": "2027-01-01", "reason": "two"}])
+
+    def remember(self, sent):
+        with open(os.path.join(self.state, "last.json"), "w", encoding="utf-8") as f:
+            json.dump({"format": 1, "sent": sent}, f)
+
+    def lost(self):
+        ss = lambda argv, limit=60, max_output=0: hsproc.Result(0, "")  # noqa: E731
+        return json.loads(call(hs.do_show, [], self.conf, self.token, self.state, ss, self.profile)[1])["profile_lost"]
+
+    def test_show_says_when_the_profile_is_lost(self):
+        self.assertIsNone(self.lost(), "never set up")
+        told = {"security@": {"level": "lost", "coverage": "missing"}}
+        self.write("roles = wbe\n")
+        self.remember({"security#": {"level": "warning"}, "@profile": {"level": "lost"}})
+        self.assertIsNone(self.lost(), "no coverage remembered: the notifier knew no profile")
+        self.remember(told)
+        self.assertEqual(self.lost(), "damaged")
+        with open(self.profile, "wb") as f:
+            f.write(b"roles = web\n# caf\xe9\n")
+        self.assertEqual(self.lost(), "unreadable")
+        os.remove(self.profile)
+        self.assertEqual(self.lost(), "missing")
+        # set up again on the page: no longer lost, before the notifier ran
+        self.assertEqual(self.run_profile("roles", "web")[0], 0)
+        self.assertIsNone(self.lost())
+        # readable for root only: the notifier, which runs without root, cannot read it
+        os.chmod(self.profile, 0o600)
+        self.assertEqual(self.lost(), "unreadable")
+        os.chmod(self.profile, 0o644)
+        self.assertIsNone(self.lost())
+        self.assertEqual(self.run_profile("remove")[0], 0)
+        self.assertIsNone(self.lost(), "taken away on purpose")
+
+    def test_remove_a_profile_that_is_lost(self):
+        self.remember({"security@": {"level": "ok", "coverage": "checked"}})
+        self.assertEqual(self.lost(), "missing")
+        self.assertEqual(self.run_profile("remove")[:2], (0, "Profile removed: this host has no target profile any more.\n"))
+        self.assertEqual(self.text(), "\n".join(hslib.PROFILE_HEADER) + "\n", "a file that says there is none")
+        self.assertFalse(os.path.exists(self.profile + ".bak"), "there was no file to keep")
+        self.assertIsNone(self.lost())
+        self.assertEqual(self.run_profile("remove")[:2], (0, "Nothing changed.\n"))
+        self.write("roles = wbe\n")
+        self.assertEqual(self.run_profile("remove")[0], 0)
+        self.assertEqual((self.text(), self.text(self.profile + ".bak")), ("# roles = wbe\n", "roles = wbe\n"))
+        self.assertIsNone(self.lost())
+        # a file cut short to nothing is lost as well, and one of valid lines alone leaves the comments
+        for text in ("", "\n \n"):
+            self.write(text)
+            self.assertEqual(self.lost(), "damaged", repr(text))
+        self.write("roles = web\n")
+        self.assertEqual(self.run_profile("remove")[0], 0)
+        self.assertEqual(self.text(), "\n".join(hslib.PROFILE_HEADER) + "\n")
+        self.assertIsNone(self.lost())
 
     def test_atomic_write_and_backup(self):
         self.run_profile("roles", "web")
@@ -857,6 +912,46 @@ class Menu(Base):
                 self.assertIn("holds more there", err)
         self.assertEqual(self.read("system", "systemd"), {"menu": {"logs": {"docs": []}, "services": "odd"}})
         self.assertFalse(os.path.exists(self.backup))
+
+    def test_what_is_shown_and_its_checksum_come_from_the_same_read(self):
+        # Another tool changes, adds or removes an override file while "menu show" runs, between the
+        # reading of the entries and the listing of the files: the plan made from what was shown
+        # must not pass as made from the file as it is now.
+        shown, other = {"menu": {"logs": {"order": 5}}}, {"menu": {"logs": {"order": 6}, "services": None}}
+        listing = hsmenu._override_files
+
+        def meanwhile(change):
+            def files(env):
+                change()
+                return listing(env)
+            hsmenu._override_files = files
+            try:
+                return self.show()
+            finally:
+                hsmenu._override_files = listing
+
+        def plan(view):
+            sha = {f["dir"]: f["sha256"] for f in view["files"] if f["scope"] == "system"}
+            return self.apply("system", {"systemd": {"menu": {"logs": {"order": 1}}}}, base={"systemd": sha.get("systemd", "")})
+
+        self.override("system", "systemd", shown)
+        view = meanwhile(lambda: self.override("system", "systemd", other))
+        self.assertEqual(self.entry(view, "menu", "logs")["system"], {"order": 5})
+        code, _, err = plan(view)
+        self.assertEqual(code, 75, "changed meanwhile")
+        self.assertIn("changed meanwhile", err)
+        self.assertEqual(self.read("system", "systemd"), other, "the other change is not lost")
+        # removed meanwhile: still named with the checksum of what is shown
+        view = meanwhile(lambda: os.remove(self.path("system", "systemd")))
+        self.assertEqual(plan(view)[0], 75)
+        self.assertFalse(os.path.exists(self.path("system", "systemd")))
+        # added meanwhile: not in what is shown, so not named either
+        view = meanwhile(lambda: self.override("system", "systemd", other))
+        self.assertIsNone(self.entry(view, "menu", "logs")["system"])
+        self.assertEqual(view["files"], [])
+        self.assertEqual(plan(view)[0], 75)
+        self.assertEqual(self.read("system", "systemd"), other)
+        self.assertEqual(plan(self.show())[0], 0, "read again, the plan is taken")
 
     def test_backups_and_the_lock(self):
         for i in range(7):

@@ -3,7 +3,8 @@
 itself: whether messages are set up, whether each channel accepted the last
 message or test (a failure stays until it accepts again), whether the ntfy
 topic is closed to anyone without a login, whether the watchdog took the last
-signal, and when the notifier last ran. Status Board reads it through
+signal, whether the host's target profile is lost, and when the notifier last
+ran. Status Board reads it through
 `host-settings.py status --lang xx`.
 
 Lives in /usr/lib/cockpit-host-settings (root-owned). Standard library only,
@@ -61,6 +62,12 @@ T = {
         "heartbeat.failed": "The last signal did not reach the watchdog: {why}.",
         "heartbeat.invalid": "The watchdog's settings do not hold: set it up again in Host Settings.",
         "summary.watchdog": "No channel: only a watchdog gets a signal after every run.",
+        "profile.title": "Target profile",
+        "profile.missing": "The file profile.conf is missing.",
+        "profile.unreadable": "The notifier cannot read the file profile.conf.",
+        "profile.damaged": "The file profile.conf has no valid line “roles” any more.",
+        "profile.lost": "Expected add-ons and checks are no longer watched; restore the profile, or remove it in "
+                        "Host Settings.",
         "run.title": "Notifier",
         "run.ok": {"one": "{n} add-on read every 5 minutes.", "other": "{n} add-ons read every 5 minutes."},
         "run.old": "The last run is older than 15 minutes.",
@@ -111,6 +118,12 @@ T = {
         "heartbeat.failed": "Das letzte Signal erreichte den Wächter nicht: {why}.",
         "heartbeat.invalid": "Die Einstellungen des Wächters stimmen nicht: Richten Sie ihn in Host Settings neu ein.",
         "summary.watchdog": "Kein Kanal: Nur ein Wächter bekommt nach jedem Lauf ein Signal.",
+        "profile.title": "Sollprofil",
+        "profile.missing": "Die Datei profile.conf fehlt.",
+        "profile.unreadable": "Der Notifier kann die Datei profile.conf nicht lesen.",
+        "profile.damaged": "Die Datei profile.conf hat keine gültige Zeile „roles“ mehr.",
+        "profile.lost": "Erwartete Add-ons und Prüfungen werden nicht mehr überwacht; stellen Sie das Profil wieder "
+                        "her, oder entfernen Sie es in Host Settings.",
         "run.title": "Notifier",
         "run.ok": {"one": "{n} Add-on alle 5 Minuten gelesen.", "other": "{n} Add-ons alle 5 Minuten gelesen."},
         "run.old": "Der letzte Lauf ist älter als 15 Minuten.",
@@ -186,10 +199,17 @@ def channel_text(lang, v):
     return t(lang, "chan.unknown")
 
 
+def profile_text(lang, why):
+    """Why the target profile is lost (hslib.PROFILE_LOSS), what that means and what to do: the
+    detail of the item, and the notifier's message (hsnotify.py)."""
+    return t(lang, "profile." + why) + " " + t(lang, "profile.lost")
+
+
 def items_of(info, lang):
     """The items for what the notifier knows (`info`): channels, channel_health {channel: view}
     (lib/hschannels.py, health()), access {state, anon_read, anon_write} or None, run {at,
-    addons}, heartbeat {invalid, at, signal, why, result} or None (no watchdog)."""
+    addons}, heartbeat {invalid, at, signal, why, result} or None (no watchdog), profile_lost
+    (hslib.PROFILE_LOSS) or None."""
     at = info["run"]["at"]
     chans = info.get("channels") or []
     out = []
@@ -244,6 +264,11 @@ def items_of(info, lang):
             out.append(item("heartbeat", "ok", t(lang, key, when=when(lang, sent_at))))
         else:
             out.append(item("heartbeat", "warning", t(lang, "heartbeat.failed", why=reason_text(lang, r))))
+
+    # The target profile, only when it is lost: expected add-ons and checks that go missing
+    # would show nowhere, and the answer has no profile for the board to judge by.
+    if info.get("profile_lost") in hslib.PROFILE_LOSS:
+        out.append(item("profile", "warning", profile_text(lang, info["profile_lost"])))
 
     # Without a channel the notifier reads, but tells nobody: not "OK" for the board.
     n = info["run"].get("addons", 0)

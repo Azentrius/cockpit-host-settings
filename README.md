@@ -87,7 +87,9 @@ other settings (`/etc/cockpit/cockpit.conf`) are to follow there.
   the profile names (`security/exposure`) counts only when its add-on reports it: one it does not
   report, a misspelled one included, is told the same way ("the expected check is not reported");
   while the add-on itself cannot be read, its own message stands for its checks. Add-ons the
-  profile does not expect give no such message, and neither message resolves a finding.
+  profile does not expect give no such message, and neither message resolves a finding. A profile
+  that gets lost (its file missing, unreadable or damaged) is told once itself, and so is its
+  return.
 - **Tells an external watchdog that it works** (optional): after every run a signal to
   [Healthchecks](https://healthchecks.io/) or a push monitor of
   [Uptime Kuma](https://github.com/louislam/uptime-kuma), success once the run is done and its
@@ -98,7 +100,7 @@ other settings (`/etc/cockpit/cockpit.conf`) are to follow there.
 - **Reports its own state** through the status contract: Status Board shows whether messages are
   set up, whether each channel works (it accepted the last message or a test, it is failing since
   a given time, or it is not confirmed yet), whether the topic is closed, whether the watchdog
-  took the last signal and when the notifier last ran, and reads the server's target profile from
+  took the last signal, whether the target profile is lost and when the notifier last ran, and reads the server's target profile from
   it; Cockpit's menu shows it as an icon.
 - **Arranges Cockpit's menu** (tab Cockpit): the order and the names of the entries in Cockpit's
   navigation and which of them it shows, for all users or just for yourself, through Cockpit's own
@@ -240,7 +242,8 @@ standard input ([docs/INTERNALS.md](docs/INTERNALS.md), "Cockpit's menu").
 - **Sending without a login** is tried only when you press "Check connection" (the page says so
   first); should the topic accept it, that message itself is the warning.
 - **The target profile** is readable by everyone (0644): Status Board and the status verb read it
-  without root. It holds roles, add-on and check names and the reasons you write, nothing secret.
+  without root, and the notifier as well. It holds roles, add-on and check names and the reasons
+  you write, nothing secret.
   Only root changes it, through the helper's fixed verbs; the page does so only through its dialog.
 - **Cockpit's menu:** an override file can do more than the menu. Through `bridges` it can start
   programs in every Cockpit session, through `content-security-policy` loosen a page's
@@ -406,7 +409,15 @@ me".
 - The status for the board: `/usr/lib/cockpit-host-settings/host-settings.py status --lang en`
   (with the target profile under `profile`).
 - The target profile: the page, or `/usr/lib/cockpit-host-settings/host-settings.py profile show`;
-  `sudo … profile remove` takes it away again.
+  `sudo … profile remove` takes it away again. Do not delete the file itself: a missing
+  `profile.conf` counts as lost.
+- "Target profile missing" or "Target profile cannot be read": `/etc/cockpit-host-settings/profile.conf`
+  is gone, cannot be read by the notifier (it runs without root: the file must be UTF-8 text with
+  mode 0644) or has no valid line `roles` any more. Until that is repaired, expected add-ons and
+  checks are not watched; what was told about them stays remembered, so nothing is told twice
+  afterwards. Put the file back (the version before the last change made on the page is in
+  `profile.conf.bak`), set the profile up again on the page, or remove it there: then nothing is
+  expected any more, and the warning goes.
 - Switching off: "Switch off" on the page (`host-settings.py remove timer`); Status Board then shows
   Host Settings as switched off. With a watchdog, pause its check there first: the signals stop,
   and it raises the alarm once its grace time is over. The same holds for removing the watchdog

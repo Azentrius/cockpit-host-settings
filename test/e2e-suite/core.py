@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: Apache-2.0
-"""E2E-1, steps 1 to 9 and 11 to 13: Security Monitor's real scan and Host Settings' real notifier
+"""E2E-1, steps 1 to 9 and 11 to 14: Security Monitor's real scan and Host Settings' real notifier
 against a real ntfy server, on a throw-away machine prepared by test/e2e-suite/setup.sh (CI,
 reusable workflow suite.yml; never a server). Step 10 is test/e2e-suite/ui.py, which runs after
 this script and sees the state it leaves. As root:
@@ -53,13 +53,19 @@ real unit), every run of the notifier the page's "run" verb (the real unit, as i
      it. Then a mail server (smtp_sink.py) and "Send a test message": e-mail recovers, once, by
      the test; the next run sends nothing to either channel, names no failing channel and
      records no second recovery. E-mail is taken out again, C closed and scanned.
+ 14. A lost target profile: profile.conf readable for root only, so the notifier, which runs
+     without root, cannot read it: one message "Target profile cannot be read", the status item
+     of the profile a warning, every coverage entry in last.json as before. Then the file is
+     away: still lost, no second message. The file back as it was: one message "Target profile
+     readable again", no gap told a second time, and an unchanged run says nothing.
 
-Steps 12 and 13 need a Host Settings with those rules. Without them the step notes so and checks
-nothing of the rule, unless the version manifest of the run requires the scenario
-(required_scenarios: "h1", "h5"; test/e2e-suite/suite-manifest.json), then it fails.
+Steps 12, 13 and 14 need a Host Settings with those rules. Without them the step notes so and
+checks nothing of the rule, unless the version manifest of the run requires the scenario
+(required_scenarios: "h1", "h5", "profile-loss"; test/e2e-suite/suite-manifest.json), then it
+fails.
 
-Writes to OUT: assertions.md and assertions.json; scenarios.json (which of the scenarios h1 and
-h5 ran, passed, failed or were not supported); messages.json (every message on the topic);
+Writes to OUT: assertions.md and assertions.json; scenarios.json (which of the scenarios h1, h5
+and profile-loss ran, passed, failed or were not supported); messages.json (every message on the topic);
 status/ (the status answers of both add-ons as nobody, at each point); last/ (last.json at each
 point); scan/ (what each scan found for the test ports, and its sources); stub/ (what the
 stand-in answered); environment.json. No credential is written there. Exit 1 when a check
@@ -101,6 +107,7 @@ A = (5432, "port.5432-tcp")
 B = (6379, "port.6379-tcp")
 C = (3306, "port.3306-tcp")
 HS_LIB = "/usr/lib/cockpit-host-settings"
+PROFILE = "/etc/cockpit-host-settings/profile.conf"
 UNREPORTED = "suite-unreported"              # a check id Security Monitor never reports (step 12)
 MAIL_TO = "suite@example.org"                # step 13: e-mail goes to localhost:25 whatever the address
 MAIL_DIR = RUN + "/mail"                     # what smtp_sink.py took
@@ -154,12 +161,14 @@ def done():
 
 def supported(name):
     """Whether the packages of this run have the rule of scenario name: "h1" (Host Settings tells
-    a check the profile names that the add-on does not report, hslib.not_reported_checks) or "h5"
-    (Host Settings keeps each channel's health, hschannels.py)."""
-    if name == "h1":
+    a check the profile names that the add-on does not report, hslib.not_reported_checks), "h5"
+    (Host Settings keeps each channel's health, hschannels.py) or "profile-loss" (it tells a target
+    profile that is lost from one that was taken away, hslib.profile_loss)."""
+    rules = {"h1": "def not_reported_checks(", "profile-loss": "def profile_loss("}
+    if name in rules:
         try:
             with open(HS_LIB + "/hslib.py", encoding="utf-8") as f:
-                return "def not_reported_checks(" in f.read()
+                return rules[name] in f.read()
         except OSError:
             return False
     if name == "h5":
@@ -371,7 +380,8 @@ def journal_new():
 
 def run_line():
     """The line of the run that just ended, as the notifier writes it to the journal: "N add-ons[,
-    not readable: ...][, message: CHANNEL RESULT, ...][, failing: CHANNEL WHY, ...]"."""
+    not readable: ...][, target profile WHY][, message: CHANNEL RESULT, ...][, failing: CHANNEL
+    WHY, ...]"."""
     seen = []
     for _ in range(25):
         seen += journal_new()
@@ -464,8 +474,8 @@ def step0():
             doc = json.load(f)
         want = {c.get("package"): c.get("version") for c in doc.get("components", [])}
         required.update(doc.get("required_scenarios") or [])
-        note("scenarios the manifest requires: %s; h1 supported: %s, h5 supported: %s"
-             % (sorted(required) or "none", supported("h1"), supported("h5")))
+        note("scenarios the manifest requires: %s; h1 supported: %s, h5 supported: %s, profile-loss supported: %s"
+             % (sorted(required) or "none", supported("h1"), supported("h5"), supported("profile-loss")))
     got = {p: run("dpkg-query", "-W", "-f", "${Version}", p, ok=(0, 1)).strip() for p in PACKAGES}
     check(all(want.get(p) and got[p] == want[p] for p in PACKAGES), "installed: the packages of the manifest",
           {"installed": got, "manifest": want})
@@ -930,7 +940,71 @@ def step13():
     check(listener(C[0], False), "listener C stopped, 3306/tcp closed")
     sc = scan("C-closed")
     check(C[0] not in sc["test_ports"], "the scan no longer finds 3306/tcp", sc["test_ports"])
-    note("e-mail taken out, the mail server stopped, C closed (the notifier does not run again before step 10)")
+    note("e-mail taken out, the mail server stopped, C closed (the notifier's next run tells its end)")
+    done()
+
+
+def step14():
+    begin(14, "The target profile is lost: one message, nothing forgotten, one message when it is back")
+    if not scenario("profile-loss", "a target profile that is lost, not taken away"):
+        done()
+        return
+
+    def expected(doc):
+        """What the memory holds of what the profile expects, without the profile's own entry."""
+        return {k: {x: e.get(x) for x in ("level", "coverage", "last")} for k, e in (doc.get("sent") or {}).items()
+                if "@" in k and k != "@profile"}
+
+    notify()
+    topic.new("profile-settled")
+    note("a run first, so that the end of C and what else changed since step 13 is told")
+    before = last("profile-before")
+    want, keep_b = expected(before), brief(entry(before, key(B[1])))
+    check("security@" in want and "cronjobs@" in want, "last.json: the add-ons the profile expects", want)
+    aside = PROFILE + ".e2e-suite"
+    try:
+        os.chmod(PROFILE, 0o600)
+        note("test only: profile.conf readable for root only")
+        notify()
+        new = topic.new("profile-unreadable")
+        check(len(new) == 1, "exactly one new message")
+        t = text(new[0]) if new else ""
+        check("Target profile cannot be read" in t and "no longer watched" in t and "Check no longer possible" not in t,
+              "it says the target profile cannot be read and expected checks are no longer watched", t)
+        doc = last("profile-unreadable")
+        check(expected(doc) == want, "last.json: every coverage entry as before", {"before": want, "now": expected(doc)})
+        check(doc.get("format") == 1 and doc.get("profile_lost") == "unreadable", "last.json: format 1, the profile lost",
+              {k: doc.get(k) for k in ("format", "profile_lost")})
+        hs = status(HS, "host-settings", "en", "profile-unreadable")
+        check(item_state(hs, "profile") == "warning" and hs.get("state") == "warning" and "profile" not in hs,
+              "Host Settings' status: the target profile a warning, no profile sent", hs.get("items"))
+        os.rename(PROFILE, aside)
+        note("test only: profile.conf moved away")
+        notify()
+        check(not topic.new("profile-missing"), "missing now, lost as before: no second message")
+        doc = last("profile-missing")
+        check(expected(doc) == want and doc.get("profile_lost") == "missing", "last.json: the entries as before, the file missing",
+              {"profile_lost": doc.get("profile_lost"), "now": expected(doc)})
+    finally:
+        if os.path.exists(aside):
+            os.rename(aside, PROFILE)
+        os.chmod(PROFILE, 0o644)
+    note("profile.conf back as it was")
+    notify()
+    new = topic.new("profile-back")
+    check(len(new) == 1, "exactly one new message")
+    t = text(new[0]) if new else ""
+    check("Target profile readable again" in t and "Check no longer possible" not in t and UNREPORTED not in t,
+          "it says the target profile is readable again, and no gap told before", t)
+    doc = last("profile-back")
+    check(expected(doc) == want and not doc.get("profile_lost"), "last.json: the entries go on from where they were",
+          {"before": want, "now": expected(doc)})
+    check(brief(entry(doc, key(B[1]))) == keep_b, "last.json: finding B as before", brief(entry(doc, key(B[1]))))
+    hs = status(HS, "host-settings", "en", "profile-back")
+    check(item_state(hs, "profile") is None and "profile" in hs, "Host Settings' status: the profile sent, no warning about it",
+          [(i.get("id"), i.get("state")) for i in hs.get("items") or []])
+    notify()
+    check(not topic.new("profile-unchanged"), "unchanged: no message")
     done()
 
 
@@ -958,9 +1032,9 @@ def report(complete):
         return str(s).replace("|", "\\|").replace("\n", " ")
 
     failed = [c for c in checks if "check" in c and not c["ok"]]
-    md = ["## E2E-1, steps 1 to 9 and 11 to 13 (core path)", "",
+    md = ["## E2E-1, steps 1 to 9 and 11 to 14 (core path)", "",
           "%d checks, %d failed%s." % (sum(1 for c in checks if "check" in c), len(failed),
-                                       "" if complete else ", stopped before step 13 ended"), "",
+                                       "" if complete else ", stopped before step 14 ended"), "",
           "Scenarios: " + (", ".join("%s %s" % (k, v["result"]) for k, v in sorted(scenarios.items())) or "none") + ".", "",
           "| Step | Check | Result |", "|---|---|---|"]
     for c in checks:
@@ -977,7 +1051,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
     complete = False
     try:
-        for fn in (step0, step1, step2, step3, step4, step5, step6, step7, step8, step9, step11, step12, step13):
+        for fn in (step0, step1, step2, step3, step4, step5, step6, step7, step8, step9, step11, step12, step13, step14):
             fn()
         complete = True
     except StepFailed:

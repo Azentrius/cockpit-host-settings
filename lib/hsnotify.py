@@ -11,7 +11,7 @@ arguments, so the tests can stand in for all of them.
   changes()     what changed since the last message: per item (add-on and id), and per finding
                 (add-on, item and fid) for an item that lists its findings, with an hour against
                 flapping; with a target profile also whether each expected add-on and check can
-                still be checked (profile_coverage())
+                still be checked (profile_coverage()), and whether the profile itself is lost
   message()     the text of a message: only what the add-ons said, their labels and this
                 host's name
   send_ntfy(), send_mail()   the two channels
@@ -35,6 +35,7 @@ from email.utils import formatdate, make_msgid
 
 import hslib
 import hsproc
+import hsstatus
 
 ADDON = "host-settings"            # this add-on's own folder: never read by itself
 FORMAT = 1                         # of last.json; another one starts the memory anew (and a summary)
@@ -51,7 +52,9 @@ UNKNOWN = "unknown"                # a key that cannot be judged now keeps what 
 ERROR_KINDS = ("rejected", "untrusted", "manifest", "invalid", "missing", "failed", "timeout", "unsupported")
 # In a key of the memory: what a host's profile expects ("PKG@" an add-on, "PKG@CHECK" a check).
 # Package names and check ids have no "@", so these keys never meet "PKG#", "PKG#ID", "PKG#ID/FID".
-COVERAGE = "@"
+# "@profile" is the profile itself once it is lost (hslib.profile_loss()).
+COVERAGE = hslib.COVERAGE
+PROFILE_KEY = hslib.PROFILE_KEY
 # The coverage of an expected add-on or check that makes it "no longer possible"; back to
 # "checked" it is "possible again". unsupported is an add-on installed in a version without the
 # status entry, a check the add-on cannot run on this system, or a check the profile names that
@@ -86,6 +89,15 @@ T = {
         "cov.unsupported": "the check is not supported on this system",
         "cov.nostatus": "this version of the add-on reports no status",
         "cov.unreported": "the expected check is not reported",
+        "title.profile.missing": "{host}: target profile missing",
+        "title.profile.unreadable": "{host}: target profile cannot be read",
+        "title.profile.damaged": "{host}: target profile cannot be read",
+        "title.profile.back": "{host}: target profile readable again",
+        "head.profile.missing": "Target profile missing",
+        "head.profile.unreadable": "Target profile cannot be read",
+        "head.profile.damaged": "Target profile cannot be read",
+        "head.profile.back": "Target profile readable again",
+        "profile.back": "Expected add-ons and checks are watched again.",
         "stale": "out of date since {when}",
         "unreadable": "Status not readable", "readable": "status readable",
         "reason.not-json": "the answer is not JSON", "reason.not-object": "the answer is not an object",
@@ -134,6 +146,15 @@ T = {
         "cov.unsupported": "die Prüfung wird auf diesem System nicht unterstützt",
         "cov.nostatus": "diese Version des Add-ons meldet keinen Status",
         "cov.unreported": "die erwartete Prüfung wird nicht gemeldet",
+        "title.profile.missing": "{host}: Sollprofil fehlt",
+        "title.profile.unreadable": "{host}: Sollprofil nicht lesbar",
+        "title.profile.damaged": "{host}: Sollprofil nicht lesbar",
+        "title.profile.back": "{host}: Sollprofil wieder lesbar",
+        "head.profile.missing": "Sollprofil fehlt",
+        "head.profile.unreadable": "Sollprofil nicht lesbar",
+        "head.profile.damaged": "Sollprofil nicht lesbar",
+        "head.profile.back": "Sollprofil wieder lesbar",
+        "profile.back": "Erwartete Add-ons und Prüfungen werden wieder überwacht.",
         "stale": "veraltet seit {when}",
         "unreadable": "Status nicht lesbar", "readable": "Status lesbar",
         "reason.not-json": "die Antwort ist kein JSON", "reason.not-object": "die Antwort ist kein Objekt",
@@ -427,11 +448,17 @@ def profile_coverage(profile, snapshot, now, have=()):
     return report, keys, hold
 
 
-def coverage_changes(told, coverage, now):
+def coverage_changes(told, coverage, now, lost=None):
     """(events, entries): what changed in the coverage of what a host's profile expects, and the
-    new entries of the memory for its keys ("PKG@", "PKG@CHECK"). told: the memory's entries of
-    those keys; coverage: profile_coverage(), or None without a profile (then nothing is told and
-    the entries are forgotten).
+    new entries of the memory for its keys ("PKG@", "PKG@CHECK", "@profile"). told: the memory's
+    entries of those keys; coverage: profile_coverage(), or None without a profile; lost: why there
+    is none although nobody took it away (hslib.profile_loss()), or None.
+
+    Without a profile that was never set up or was taken away on purpose, nothing is told and the
+    entries are forgotten. A lost one is told once ("@profile", _profile_change()), and the entries
+    stay as they were: with a profile that can be read again, which is told once as well, they are
+    compared from there, so no gap told before is told again. Without entries there is nothing to
+    lose: the host had no profile the notifier knew.
 
     A key whose coverage turns to one of LOST is told once, "no longer possible"; back to
     "checked", once more, "possible again"; any other state keeps what was told. An entry is
@@ -442,11 +469,15 @@ def coverage_changes(told, coverage, now):
     A key the profile no longer expects, or that does not apply now (a skip that runs, a check
     the add-on reports as not applicable), is forgotten without a message, except the checks of
     an add-on that cannot be judged now (hold), which stay as they were."""
-    if coverage is None:
+    kept = {k: e for k, e in told.items() if k != PROFILE_KEY and isinstance(e, dict)}
+    if coverage is None and not (lost and hslib.coverage_told(kept)):
         return [], {}
+    event, entry = _profile_change(told.get(PROFILE_KEY), lost if coverage is None else None, now)
+    events, out = [event] if event else [], {PROFILE_KEY: entry} if entry else {}
+    if coverage is None:
+        return events, dict(kept, **out)
     _, keys, hold = coverage
-    events, out = [], {}
-    for key in sorted(set(told) | set(keys)):
+    for key in sorted(set(kept) | set(keys)):
         entry = told.get(key) if isinstance(told.get(key), dict) else {}
         old = "lost" if entry.get("level") == "lost" else "ok"
         if key not in keys:
@@ -470,6 +501,26 @@ def coverage_changes(told, coverage, now):
             out[key]["title"] = title or entry["title"]
         events.append(_cevent(key, out[key], note, why))
     return events, out
+
+
+def _profile_change(told, lost, now):
+    """(event or None, entry or None) of the profile itself, "@profile" in the memory. told: its
+    entry so far; lost: why it is lost now, or None. The entry is {level: lost or ok, at, last,
+    label}: lost while that is what was told, ok only for the hour against flapping."""
+    told = told if isinstance(told, dict) else {}
+    old, new = "lost" if told.get("level") == "lost" else "ok", "lost" if lost else "ok"
+    last = told.get("last") if isinstance(told.get("last"), dict) else {}
+    change = old + ">" + new
+    if new == old or (isinstance(last.get(change), (int, float)) and now - last[change] < FLAP):
+        return None, told if old == "lost" or _recent(told, now) else None
+    label = hslib.ADDON_LABELS[ADDON]
+    event = {
+        "key": PROFILE_KEY, "pkg": ADDON, "id": "", "check": "", "label": label, "title": None,
+        "kind": "profile-lost" if lost else "profile-back", "from": "ok" if lost else "warning",
+        "to": "warning" if lost else "ok", "state": "warning" if lost else "ok", "why": lost,
+        "value": None, "detail": None, "stale_at": None, "addon_kind": None, "reason": None, "code": None,
+    }
+    return event, {"level": new, "at": now, "last": dict(last, **{change: now}), "label": label}
 
 
 def _cevent(key, entry, note, why=None):
@@ -498,6 +549,7 @@ def _cevent(key, entry, note, why=None):
 #   "PKG@"         an add-on the host's profile expects (coverage_changes())
 #   "PKG@CHECK"    a check of it, or a check the profile expects on its own (also one the add-on
 #                  does not report: unsupported)
+#   "@profile"     the profile itself, once it is lost (_profile_change())
 # An entry is {level, at, last: {"FROM>TO": time}, label, title}. A finding's entry also has
 # status (open; accepted: told nothing while accepted; resolved: kept KEEP seconds to tell
 # "again") and item (its item's title); the entry of an item that lists findings has
@@ -577,13 +629,14 @@ def keys_of(snapshot):
     return cur
 
 
-def changes(sent, snapshot, now, coverage=None):
+def changes(sent, snapshot, now, coverage=None, lost=None):
     """(events, sent): what to tell, and the new memory of what was told (above). A change that
     was told for the same key less than FLAP seconds ago waits (its key keeps the old level),
     so a flapping item or finding gives one message an hour at most. coverage: what the host's
     profile expects and how far it can be checked (profile_coverage()), or None without a
-    profile: then the coverage keys are forgotten and nothing about them is told
-    (coverage_changes()). A coverage change of an add-on itself ("PKG@") is not told when the
+    profile: then the coverage keys are forgotten and nothing about them is told, unless the
+    profile is lost (lost: why, hslib.profile_loss()), which is told once while they stay as
+    they are (coverage_changes()). A coverage change of an add-on itself ("PKG@") is not told when the
     same run tells about the add-on already (its status is not readable, or readable again; it
     is no longer installed), though it is remembered.
 
@@ -728,10 +781,11 @@ def changes(sent, snapshot, now, coverage=None):
 
     events.extend(_unchecked(pkg, entries) for pkg, entries in sorted(uninstalled.items()))
     told_addons = {e["pkg"] for e in events if not e["id"]}
-    cov_events, cov_out = coverage_changes(told_coverage, coverage, now)
+    cov_events, cov_out = coverage_changes(told_coverage, coverage, now, lost)
     out.update(cov_out)
     events.extend(e for e in cov_events if e["check"] or e["pkg"] not in told_addons)
-    order = {"worse": 0, "again": 0, "expired": 0, "unchecked": 1, "lost": 1, "better": 2, "resolved": 3, "regained": 3}
+    order = {"worse": 0, "again": 0, "expired": 0, "unchecked": 1, "lost": 1, "profile-lost": 1, "better": 2,
+             "resolved": 3, "regained": 3, "profile-back": 3}
     events.sort(key=lambda e: (order[e["kind"]], -hslib.rank(e["to"]), e["label"].lower(), e["key"]))
     return events, _prune(out, now)
 
@@ -919,6 +973,10 @@ def _line(lang, e):
         first = f"{t(lang, 'head.unchecked')} · {e['label']} · {t(lang, 'unchecked.why')}"
         n = e.get("open") or 0
         return first + ("\n" + t(lang, "unchecked.one" if n == 1 else "unchecked.other", n=n) if n else "")
+    if e["kind"] in ("profile-lost", "profile-back"):
+        # The profile itself: what happened, then why and what it means.
+        return f"{t(lang, 'head.profile.' + (e['why'] or 'back'))} · {e['label']}\n" + (
+            hsstatus.profile_text(lang, e["why"]) if e["why"] else t(lang, "profile.back"))
     if e["kind"] in ("lost", "regained"):
         # An expected add-on or check: what happened, the add-on and the check, then why.
         first = f"{t(lang, 'head.' + e['kind'])} · {e['label']}" + (f" · {e['title']}" if e["title"] else "")
@@ -996,6 +1054,8 @@ def message(lang, host, events=None, snapshot=None, summary=False, gaps=()):
                 "priority": PRIORITY[top] if found else 3, "tags": [TAGS[top]]}
     if len(events) == 1 and events[0]["kind"] in ("lost", "regained"):
         title = t(lang, "title." + events[0]["kind"], host=host, label=events[0]["label"])
+    elif len(events) == 1 and events[0]["kind"] in ("profile-lost", "profile-back"):
+        title = t(lang, "title.profile." + (events[0]["why"] or "back"), host=host)
     elif len(events) == 1 and events[0]["kind"] == "unchecked":
         title = t(lang, "title.unchecked", host=host, label=events[0]["label"])
     elif len(events) == 1:
